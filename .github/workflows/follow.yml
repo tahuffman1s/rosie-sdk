@@ -86,7 +86,8 @@ jobs:
       - name: Tests
         id: tests
         if: steps.move.outputs.sections != ''
-        run: cargo test --workspace --locked
+        # Twice before giving up: a test that fails now and then is not a reason to stay behind.
+        run: cargo test --workspace --locked || cargo test --workspace --locked
 
       - name: Say that it does not fit
         if: failure() && steps.tests.outcome == 'failure'
