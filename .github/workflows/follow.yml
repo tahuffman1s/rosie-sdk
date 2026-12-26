@@ -1,0 +1,113 @@
+# Shared by everything that uses the SDK (its .github/workflows/sdk.yml calls this, every hour):
+# when the SDK has a newer commit whose CI passed, and a crate that the caller uses changed in it,
+# the caller is moved to it, tested, committed to its main and, if it is an app, released with the
+# next version. See README.md, "How an update travels".
+#
+# What does not pass its tests is not committed: an issue says so, once for each commit of the
+# SDK, and the next newer one is tried again.
+name: follow
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: "An app: raise its version and start its app.yml, which releases it"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the commit to main
+      actions: write # starting app.yml, and staying switched on
+      issues: write # saying what does not fit
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SDK: tahuffman1s/rosie-sdk
+      RELEASE: ${{ inputs.release }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Anything new?
+        id: new
+        run: |
+          set -eu
+          # GitHub switches a schedule off after 60 days without a commit; this starts the count again.
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/sdk.yml/enable" || true
+          rev=$(gh api "repos/$SDK/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+          [ -n "$rev" ] || { echo "::error::No commit of $SDK has passed its CI"; exit 1; }
+          title="Rosie SDK $(echo "$rev" | cut -c1-12) does not fit"
+          go=true
+          if git grep -q "$(echo "$rev" | cut -c1-12)" -- '*Cargo.toml'; then
+            echo "This is the newest already."
+            go=false
+          elif gh api "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" --jq '.[].title' | grep -qxF "$title"; then
+            echo "Tried before: $title"
+            go=false
+          fi
+          { echo "go=$go"; echo "rev=$rev"; echo "title=$title"; } >>"$GITHUB_OUTPUT"
+
+      - name: Does it concern this repository?
+        id: move
+        if: steps.new.outputs.go == 'true'
+        env:
+          REV: ${{ steps.new.outputs.rev }}
+        run: |
+          set -eu
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          git clone -q "https://github.com/$SDK" "$RUNNER_TEMP/sdk"
+          bump=
+          [ "$RELEASE" != true ] || bump=--bump
+          sections=$(python3 "$RUNNER_TEMP/sdk/tools/follow.py" "$RUNNER_TEMP/sdk" "$REV" $bump --message "$RUNNER_TEMP/message")
+          echo "Changed, and used here: ${sections:-nothing}"
+          echo "sections=$sections" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        if: steps.move.outputs.sections != ''
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: sdk-${{ hashFiles('Cargo.lock') }}
+          restore-keys: sdk-
+
+      - name: Tests
+        id: tests
+        if: steps.move.outputs.sections != ''
+        run: cargo test --workspace --locked
+
+      - name: Say that it does not fit
+        if: failure() && steps.tests.outcome == 'failure'
+        env:
+          TITLE: ${{ steps.new.outputs.title }}
+        run: |
+          set -eu
+          {
+            cat "$RUNNER_TEMP/message"
+            echo
+            echo "The tests fail with it: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Nothing was committed or released; this stays on the SDK it has until a newer one fits, or until somebody moves it."
+          } >"$RUNNER_TEMP/issue.md"
+          gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -F body=@"$RUNNER_TEMP/issue.md" --jq .html_url
+
+      - name: Commit and release
+        if: steps.move.outputs.sections != ''
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qa -F "$RUNNER_TEMP/message"
+          git push origin HEAD:main
+          # A push made with this token starts no workflow; this does.
+          [ "$RELEASE" != true ] || gh workflow run app.yml --ref main

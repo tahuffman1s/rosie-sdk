@@ -37,7 +37,7 @@ size), corner radius 18, glyph box 60x60 at (18,18) (the 24-unit Heroicon scaled
 
 Glyphs in use: terminal command-line, calendar calendar-days, notes pencil-square, files
 folder, localsend paper-airplane, buttons adjustments-horizontal, a reader book-open, no icon
-squares-2x2. The simulator's fake apps use the same files (`app/src/apps/fixtures`).
+squares-2x2. The simulator's fake apps use the same files (`rosie/app/src/apps/fixtures`).
 
 ## Rendering
 
@@ -66,8 +66,8 @@ Strokes are 1.5 units (Heroicons outline) scaled by size, but never below 1.5 de
 ## Outline and solid
 
 Outline everywhere; solid for selected or active state: the current tab of the tab bar
-(`TabBar`), quick-settings tiles that are on (`app/src/quick.rs`), and the reader's tool tiles
-that are on (`app/src/readx/ui.rs`).
+(`TabBar`), quick-settings tiles that are on (`rosie/app/src/quick.rs`), and the reader's tool tiles
+that are on (`rosie/app/src/readx/ui.rs`).
 
 ## Variant -> icon
 

@@ -1,7 +1,7 @@
 # Rosie apps
 
-Apps are separate programs that Rosie starts on demand. They live in their own repository
-(`tahuffman1s/rosie-apps`), are installed from a signed store index, and are written
+Apps are separate programs that Rosie starts on demand. Each lives in a repository of
+its own; they are installed from the signed index of `tahuffman1s/rosie-apps`, and are written
 against the `rosie-app` crate (`crates/rosie-app`). Nothing is installed by default.
 
 ## Install layout
@@ -241,7 +241,7 @@ reference; the NetSurf app in rosie-apps does this from C):
 
 ### Mouse and keyboard in apps
 
-Rosie brings the mouse to every app, whatever SDK it was built with (`app/src/apps/host.rs`).
+Rosie brings the mouse to every app, whatever SDK it was built with ([host.rs](https://github.com/tahuffman1s/rosie/blob/main/app/src/apps/host.rs) in Rosie).
 While an app runs, Rosie keeps reading its own input. It writes the mouse as touch into a
 FIFO, `/dev/input/event90`, which the app opens with its other input devices at start:
 - a click is a tap and a drag is a swipe;
@@ -422,7 +422,7 @@ size for the index) and signs the index with `rosie_update::sign_file`. All of i
 `Index`, `IndexEntry`, `verify_index(json, sig, pubkey)`, `install`, `remove`,
 `installed(apps_root)`, `updates`, `pack`.
 
-## Rosie side (app/src/apps)
+## Rosie side (app/src/apps in its repository)
 
 Apps tab: 3-column paged grid of icons (SVG rendered or PNG reduced to grey), tap opens, long press gives
 Open / Details / Remove (confirmed). Store (header button): index fetched and verified on a

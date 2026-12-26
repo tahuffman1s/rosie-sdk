@@ -9,6 +9,9 @@ use cosmic_text::{
 use rosie_platform::Rect;
 use std::sync::Arc;
 
+/// The folder of the bundled fonts where this was built: for tests that need them as files.
+pub const FONTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts");
+
 macro_rules! font {
     ($n:literal) => {
         include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/", $n))

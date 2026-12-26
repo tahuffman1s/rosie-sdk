@@ -1,0 +1,10 @@
+[package]
+name = "tusche-rosie"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rosie's display as a Tusche panel"
+
+[dependencies]
+rosie-app.workspace = true
+tusche.workspace = true
