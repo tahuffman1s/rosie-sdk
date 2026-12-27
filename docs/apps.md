@@ -82,6 +82,8 @@ pub trait RosieApp {
     fn key_event(&mut self, key: Key, down: bool, time_ms: u64, cx: &mut Ctx) -> Option<Self::Msg>
         { if down { self.key(key, cx) } else { None } }                        // both edges; default as shown
     fn swipe(&mut self, dir: Dir, cx: &mut Ctx) -> Option<Self::Msg> { None }
+    fn raw_touch(&self) -> bool { false }                                      // the app takes touches itself
+    fn touch(&mut self, touch: Touch, cx: &mut Ctx) -> Option<Self::Msg> { None }  // then: every down, move, up
     fn tick(&mut self, cx: &mut Ctx) -> Option<Self::Msg> { None }
     fn tick_every(&self) -> Option<Duration> { None }
 }
@@ -100,6 +102,11 @@ Only changed areas are refreshed. `Stay` leaves the screen as is (and undoes pre
 - A touch inverts the touched control at once with A2; on release the message is delivered.
   Long press (500 ms) delivers the widget's long-press message; swipes go to `swipe`
   (>= 80 px, mostly horizontal or vertical); all through `rosie_ui::gesture::Recognizer`.
+- An app that follows the finger (a drawing, a stroke read as a sign, a game with its own
+  controls) answers `true` in `raw_touch`. Every touch event then goes to `touch` as a
+  `rosie_app::Touch` (`id`, `phase`, `x`, `y`, `time_ms`) and to nothing else: no taps on
+  widgets, no pressed feedback, no long press, no `swipe`. `raw_touch` is asked before
+  every event, so one screen of an app can take touches and another leave them to the widgets.
 - `key_event` sees every key edge (down and up, with the event time in ms); its default
   calls `key` for down edges and ignores up edges. Override it for hold-to-repeat or games.
   Home and Power default actions (exit, suspend) happen on the down edge only, and only when
@@ -186,6 +193,7 @@ ROSIE_PLATFORM=sim ROSIE_SIM_SCRIPT=script.txt ROSIE_SIM_OUT=out.png cargo run -
 Without `ROSIE_PLATFORM` the SDK uses `sim` off ARM and `eros` on ARM. The run plays the
 script, saves the last frame as a grey PNG and exits (also when the script ends). Script,
 one line per step, `#` comments: `tap X Y`, `long X Y`, `swipe X0 Y0 X1 Y1`,
+`stroke X0 Y0 X1 Y1 ..` (a finger drawn through all the points, for `raw_touch`),
 `key home|power|back|menu|enter|pageforward|pageback`, `wait MS`, and for a USB keyboard and
 mouse `typed CODE CH [shift] [ctrl] [alt] [altgr] [meta] [caps] [up] [repeat]` (evdev CODE; CH the
 typed character, `-` for none, `space`), `devices KEYBOARDS POINTERS`, `pointer move DX DY`,

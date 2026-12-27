@@ -25,5 +25,5 @@ pub mod store;
 
 pub use env::AppEnv;
 pub use manifest::{Manifest, ManifestError, Permission};
-pub use runtime::{parse_script, run, run_with, Ctx, Flow, RosieApp, TypedKey, SDK_INPUT_MARK};
+pub use runtime::{parse_script, run, run_with, Ctx, Flow, RosieApp, Touch, TypedKey, SDK_INPUT_MARK};
 pub use ui::app_frame;

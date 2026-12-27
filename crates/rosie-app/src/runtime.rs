@@ -62,6 +62,18 @@ impl TypedKey {
     }
 }
 
+/// One touch event as the panel gave it, for an app that takes touches itself
+/// ([`RosieApp::raw_touch`]): which finger, the edge or a move, where (portrait screen
+/// coordinates) and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Touch {
+    pub id: u32,
+    pub phase: TouchPhase,
+    pub x: i32,
+    pub y: i32,
+    pub time_ms: u64,
+}
+
 pub trait RosieApp {
     type Msg: Clone + 'static;
     /// The screen for the current state.
@@ -102,6 +114,19 @@ pub trait RosieApp {
         None
     }
     fn swipe(&mut self, _dir: Dir, _cx: &mut Ctx) -> Option<Self::Msg> {
+        None
+    }
+    /// The app takes touches itself: every touch event goes to [`touch`](RosieApp::touch)
+    /// and to nothing else (no taps on widgets, no pressed feedback, no long press, no
+    /// `swipe`). For an app that follows the finger: a drawing, a stroke that is read as a
+    /// sign, a game with its own controls. Asked before every event, so an app can take
+    /// touches on one of its screens and leave them to the widgets on another. Default: no.
+    fn raw_touch(&self) -> bool {
+        false
+    }
+    /// A touch event, when [`raw_touch`](RosieApp::raw_touch) says yes: down, every move
+    /// and up of every finger, in the order the panel gave them.
+    fn touch(&mut self, _touch: Touch, _cx: &mut Ctx) -> Option<Self::Msg> {
         None
     }
     /// Called every `tick_every` while the app waits for input.
@@ -643,6 +668,12 @@ impl<A: RosieApp> Runner<A> {
                 for g in self.rec.tick(self.now_ms()) {
                     self.gesture(g)?;
                 }
+            } else if touch && self.app.raw_touch() {
+                if let Event::Touch { id, phase, x, y, time_ms } = ev {
+                    if let Some(m) = self.app.touch(Touch { id, phase, x, y, time_ms }, &mut self.cx) {
+                        self.dispatch(m)?;
+                    }
+                }
             } else if touch {
                 for g in self.rec.feed(&ev) {
                     self.gesture(g)?;
@@ -774,6 +805,8 @@ fn run_env<A: RosieApp>(app: A, env: AppEnv) -> io::Result<i32> {
 /// long X Y           a finger held 600 ms
 /// swipe X0 Y0 X1 Y1  a finger dragged
 /// key NAME           home power back menu enter pageforward pageback
+/// stroke X0 Y0 X1 Y1 ..  a finger drawn through all the points (two or more), with moves
+///                    in between: for an app that takes touches itself
 /// wait MS            time passes (the run goes on; the virtual clock moves and `tick` fires)
 /// typed CODE CH [shift] [ctrl] [alt] [altgr] [meta] [caps] [up] [repeat]
 ///                    a USB keyboard key (evdev CODE; CH the typed character or `-` for none,
@@ -817,6 +850,28 @@ pub fn parse_script(text: &str) -> Result<VecDeque<Vec<Event>>, String> {
                 out.push_back(vec![touch(TouchPhase::Move, (x0 + x1) / 2, (y0 + y1) / 2, t + 50)]);
                 out.push_back(vec![touch(TouchPhase::Up, x1, y1, t + 100)]);
                 t += 300;
+            }
+            "stroke" => {
+                let n_pts = (w.len() - 1) / 2;
+                if n_pts < 2 || w.len() % 2 == 0 {
+                    return Err(format!("line {}: stroke needs two or more points", n + 1));
+                }
+                let mut last = (0, 0);
+                for i in 0..n_pts {
+                    let (x, y) = (num(1 + i * 2)?, num(2 + i * 2)?);
+                    if i == 0 {
+                        out.push_back(vec![touch(TouchPhase::Down, x, y, t)]);
+                    } else {
+                        // Two steps between the points, as a finger gives more than the corners.
+                        let (px, py) = last;
+                        out.push_back(vec![touch(TouchPhase::Move, (px + x) / 2, (py + y) / 2, t + 15)]);
+                        out.push_back(vec![touch(TouchPhase::Move, x, y, t + 30)]);
+                        t += 30;
+                    }
+                    last = (x, y);
+                }
+                out.push_back(vec![touch(TouchPhase::Up, last.0, last.1, t + 20)]);
+                t += 200;
             }
             "key" => {
                 let key = match w.get(1).copied().unwrap_or("") {
