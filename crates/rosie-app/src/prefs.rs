@@ -115,6 +115,8 @@ pub const REFRESH_DU: &str = "ui.refresh.du"; // black/white mode for black/whit
 pub const REFRESH_GHOST: &str = "ui.refresh.ghost_full"; // full refresh when ghosting has built up
 pub const REFRESH_DIRECT: &str = "ui.refresh.direct"; // the direct mode in place of the fast one, where the panel has it
 pub const REFRESH_GREYS: &str = "ui.refresh.quick_greys"; // grey updates in the panel's own shorter mode
+/// Greys as dots where a screen is shown in a quick mode (`rosie_ui::refresh::dots`).
+pub const REFRESH_DOTS: &str = "ui.refresh.dots";
 /// The size of the interface's text: `small`, `normal` or `large`.
 pub const TEXT_SIZE: &str = "ui.text_size";
 
@@ -138,6 +140,11 @@ pub fn refresh_policy(prefs: &Prefs) -> Policy {
 /// it has been seen to leave faint shadows.
 pub fn quick_greys(prefs: &Prefs) -> bool {
     prefs.bool(REFRESH_GREYS, false)
+}
+
+/// Pictures as dots while a screen is shown in a quick mode: on unless switched off.
+pub fn dots(prefs: &Prefs) -> bool {
+    prefs.bool(REFRESH_DOTS, true)
 }
 
 /// What the user's text size multiplies every size by (`Text::set_scale`).

@@ -400,6 +400,11 @@ end-of-text version. Without `.cursor`, `.on_tap_at` and `.cursor_keys` everythi
   is in `rosie_ui::rotate` (points, rectangles, touches, page keys and a whole canvas turned
   to the panel, with `rotate::present`) for a program that draws to the display by itself.
 
+- **Pictures as dots.** `prefs::dots`: where a screen goes out in a quick mode of two
+  levels, the middle greys of pictures are sent as dots of Tusche's pattern
+  (`rosie_ui::refresh::dots`; `rosie_ui::rotate::present` does it for a canvas). Rosie's own
+  screens do this; the app loop sends nothing in those modes.
+
 An app keeps its own settings in a file of the same form in its data folder:
 `Prefs::load(&cx.env().data)`, then `set` and `remove`, which save at once.
 

@@ -32,6 +32,9 @@
 //! | 7  | `Image`                                | Gc16 partial on its rects (gap 16), ghost -> 0      | image           |
 //! | 8  | `Screen`, fast ok, bias not Quality,   | Fast per changed rect (gap 16), cleaned like any    | navigate        |
 //! |    | not the first screen, not promoted     | other; not counted as ghost twice                   |                 |
+//! | 8  | `Book`, fast ok, bias not Quality,     | Fast per changed rect (gap 16), cleaned like any    | flip            |
+//! |    | panel not cold, not promoted, the last | other; not counted as ghost twice. (Leafing through |                 |
+//! |    | page turned < 700 ms ago (Speed: 1500) | a book: the page stopped at is drawn in greys.)     |                 |
 //! | 8  | `Book`/`Screen`                        | Gl16 over the screen, unless promoted to Gc16 full: | ghost-budget    |
 //! |    |                                        | (a) `flash_promote` and mean ghost >= budget        |                 |
 //! |    |                                        |     (Speed 14, Balanced 10, Quality 6), or         | user-count      |
@@ -41,6 +44,10 @@
 //! |    |                                        | and no promotion it is Gc16 partial                 |                 |
 //! | 9  | `Content` otherwise                    | merge gap 16; > 60 % of screen: Gl16 screen         | large           |
 //! |    |                                        | else quiet per rect                                 | bilevel/grey    |
+//!
+//! What goes out as `Fast` (or `Direct`, or `A2`) is shown by the panel in two levels: a
+//! picture would be black and white blots until its clean-up. [`dots`] gives the frame to
+//! send in its place, with the greys of pictures as a pattern of dots fixed to the screen.
 //!
 //! Wherever `Fast` is named, `Direct` is emitted while the panel has it (`set_direct`) and
 //! `policy.direct` is on.
@@ -62,8 +69,76 @@ use crate::{Rect, Refresh, Waveform};
 const TILE: u32 = 32;
 const BURST_WINDOW_MS: u64 = 1500;
 const COLD_C: i32 = 5;
+/// A page turned this soon after the last one is one of several (the reader is leafing
+/// through the book): the grey update of the last page has not finished by then.
+const FLIP_MS: u64 = 700;
+/// The same with the bias on speed.
+const FLIP_SPEED_MS: u64 = 1500;
 /// Per-tile ghost above which a cleanup uses Gc16 instead of Gl16.
 const IMAGE_GHOST: u16 = 40;
+
+std::thread_local! {
+    /// Greys as dots for the quick modes are on (they are, unless [`set_dots`] said no).
+    static DOTS: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+}
+
+/// Whether [`dots`] does anything: the user's choice (`ui.refresh.dots`), set by the
+/// program before it presents, on the thread that presents.
+pub fn set_dots(on: bool) {
+    DOTS.with(|d| d.set(on));
+}
+
+/// How far from a pixel its neighbours are looked at: only a pixel well inside a grey area
+/// becomes a dot. Letters and lines are thinner than twice this, so their smooth edges
+/// (greys beside black or white) are left to the panel, which cuts them at half as before.
+const INSIDE: usize = 3;
+
+/// The frame to give the panel for `plan`: where a refresh goes out in a mode of two
+/// levels (`Fast`, `Direct`, `A2`), the middle greys inside pictures and grey areas are black
+/// and white dots of Tusche's 4 x 4 pattern, fixed to the screen, so that a cover is a picture
+/// at once and not a blot, and what does not change keeps its dots. Text and lines are
+/// not touched. `None`: nothing to change (no such refresh, no greys there, or switched
+/// off), send the frame as it is. The clean-up that follows a quick refresh is sent with
+/// the frame itself and shows the panel's greys.
+pub fn dots(frame: &[u8], width: u32, height: u32, plan: &[Refresh]) -> Option<Vec<u8>> {
+    if !DOTS.with(|d| d.get()) {
+        return None;
+    }
+    make_dots(frame, width, height, plan)
+}
+
+fn make_dots(frame: &[u8], width: u32, height: u32, plan: &[Refresh]) -> Option<Vec<u8>> {
+    use std::sync::OnceLock;
+    static PATTERN: OnceLock<tusche::Pattern> = OnceLock::new();
+    let (w, h) = (width as usize, height as usize);
+    if frame.len() < w * h {
+        return None;
+    }
+    // Nearly black and nearly white count as black and white: the paper of a cover is
+    // seldom quite white, and the letters on it are to keep their edges.
+    let grey = |v: u8| v > 24 && v < 231;
+    let screen = Rect::new(0, 0, width, height);
+    let mut out: Option<Vec<u8>> = None;
+    for rf in plan.iter().filter(|r| matches!(r.waveform, Waveform::Fast | Waveform::Direct | Waveform::A2)) {
+        let r = rf.rect.intersect(&screen);
+        for y in r.y.max(0) as usize..r.bottom().max(0) as usize {
+            let row = y * w;
+            for x in r.x.max(0) as usize..r.right().max(0) as usize {
+                let v = frame[row + x];
+                if !grey(v) || x < INSIDE || y < INSIDE || x + INSIDE >= w || y + INSIDE >= h {
+                    continue;
+                }
+                let i = row + x;
+                let inside = [1, INSIDE].iter().all(|d| grey(frame[i - d]) && grey(frame[i + d]) && grey(frame[i - d * w]) && grey(frame[i + d * w]));
+                if inside {
+                    let p = PATTERN.get_or_init(tusche::Pattern::bayer4);
+                    out.get_or_insert_with(|| frame[..w * h].to_vec())[i] = p.dot(v, x, y);
+                }
+            }
+        }
+    }
+    out
+}
 
 /// What kind of change the caller just made to the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +219,8 @@ pub struct Planner {
     /// No screen has been planned yet: the first one is drawn whole, in greys.
     first_screen: bool,
     pages: u32,
+    /// When the last page of a book was turned.
+    last_page: Option<u64>,
     forced: bool,
     policy: Policy,
     fast_available: bool,
@@ -174,6 +251,7 @@ impl Planner {
             screens: 0,
             first_screen: true,
             pages: 0,
+            last_page: None,
             forced: false,
             policy: Policy::default(),
             fast_available: false,
@@ -328,10 +406,20 @@ impl Planner {
                     self.full(&mut out, "ghost-budget");
                 } else if sample.image_like && self.policy.bias == Bias::Quality {
                     self.emit(&mut out, screen, Waveform::Gc16, false, "image", 1);
+                } else if self.flipping() {
+                    // Leafing through: a grey update of the whole page takes longer than
+                    // the reader waits for the next one, and a pixel being driven makes
+                    // the next update of it wait. The pages go by in two levels (their
+                    // pictures as dots, `dots`) and the one that is stopped at is drawn in
+                    // greys by the clean-up. Not counted twice, as for a list's pages.
+                    for rect in merge_rects(clipped, 16) {
+                        self.emit(&mut out, rect, self.quick(), false, "flip", 0);
+                    }
                 } else {
                     let w = if sample.image_like { 2 } else { 1 };
                     self.emit(&mut out, screen, Waveform::Gl16, false, if w == 2 { "image" } else { "page" }, w);
                 }
+                self.last_page = Some(self.now);
             }
             Change::Pressed => {
                 for rect in merge_rects(clipped, 0) {
@@ -386,6 +474,17 @@ impl Planner {
             Change::Content => self.content(&mut out, clipped, next, false),
         }
         out
+    }
+
+    /// The page before this one was turned a moment ago, and the panel can show this one
+    /// in two levels: see `Change::Book`. Never with the bias on quality, nor on a cold
+    /// panel, where the quick modes leave more behind.
+    fn flipping(&self) -> bool {
+        let within = if self.policy.bias == Bias::Speed { FLIP_SPEED_MS } else { FLIP_MS };
+        self.fast_ok()
+            && self.policy.bias != Bias::Quality
+            && self.temperature.is_none_or(|t| t >= COLD_C)
+            && self.last_page.is_some_and(|t| self.now.saturating_sub(t) < within)
     }
 
     fn screen_rect(&self) -> Rect {
@@ -989,9 +1088,11 @@ mod tests {
 
     fn page_run(p: &mut Planner, content: &[u8], n: usize) -> Vec<bool> {
         let screen = Rect::new(0, 0, W, H);
+        // A page a second, as one reads, from the planner's own time on.
+        let start = p.now;
         (0..n)
             .map(|i| {
-                let out = p.plan_rects_at(&[screen], content, Change::Book, 1000 * i as u64);
+                let out = p.plan_rects_at(&[screen], content, Change::Book, start + 1000 * (i as u64 + 1));
                 if is_promo(&out) {
                     true
                 } else {
@@ -1257,5 +1358,134 @@ mod tests {
             }
             assert!(log.iter().any(is_fast), "seed {seed}: no Fast used");
         }
+    }
+    #[test]
+    fn leafing_through_a_book_goes_fast_and_the_page_stopped_at_is_cleaned() {
+        let mut p = pl();
+        p.set_full_every_pages(0);
+        let screen = Rect::new(0, 0, W, H);
+        let mut page = blank();
+        fill(&mut page, Rect::new(10, 10, 150, 200), 0);
+        // Reading: a page every few seconds is a grey update, as ever.
+        for i in 0..3u64 {
+            let out = p.plan_rects_at(&[screen], &page, Change::Book, 10_000 + i * 5000);
+            assert_eq!((out.len(), out[0].waveform, out[0].rect), (1, Waveform::Gl16, screen), "page {i}");
+        }
+        assert!(!p.cleanup_pending());
+        // Leafing: the next pages follow within the time a grey update takes.
+        let mut now = 20_000 + 300;
+        for i in 0..5 {
+            let out = p.plan_rects_at(&[screen], &page, Change::Book, now);
+            assert!(out.iter().all(is_fast), "page {i}: {out:?}");
+            assert_eq!(p.decisions()[0].reason, "flip");
+            now += 300;
+        }
+        // Stopped: one clean-up in greys of what went fast, and reading is as before.
+        assert!(p.cleanup_pending());
+        let wait = p.next_deadline_ms(now).unwrap();
+        let out = p.tick(now + wait, &page);
+        assert!(!out.is_empty() && out.iter().all(|r| r.waveform == Waveform::Gl16 && !r.full), "{out:?}");
+        assert!(!p.cleanup_pending());
+        let out = p.plan_rects_at(&[screen], &page, Change::Book, now + 6000);
+        assert_eq!((out[0].waveform, out[0].rect), (Waveform::Gl16, screen));
+    }
+
+    #[test]
+    fn leafing_is_not_fast_for_quality_a_cold_panel_or_without_the_fast_mode() {
+        let screen = Rect::new(0, 0, W, H);
+        let page = blank();
+        let two = |p: &mut Planner| {
+            p.set_full_every_pages(0);
+            p.plan_rects_at(&[screen], &page, Change::Book, 1000);
+            p.plan_rects_at(&[screen], &page, Change::Book, 1200)[0].waveform
+        };
+        assert_eq!(two(&mut pl()), Waveform::Fast);
+        let mut p = pl();
+        p.set_policy(Policy { bias: Bias::Quality, ..Policy::default() });
+        assert_eq!(two(&mut p), Waveform::Gl16);
+        let mut p = pl();
+        p.set_policy(Policy { fast: false, ..Policy::default() });
+        assert_eq!(two(&mut p), Waveform::Gl16);
+        let mut p = pl();
+        p.set_panel(true, Some(2));
+        assert_eq!(two(&mut p), Waveform::Gl16);
+        // Never fast where nobody said the panel has the mode.
+        assert_eq!(two(&mut Planner::new(W, H)), Waveform::Gl16);
+        // On speed, a slower pace still counts as leafing.
+        let mut p = pl();
+        p.set_policy(Policy { bias: Bias::Speed, ..Policy::default() });
+        p.set_full_every_pages(0);
+        p.plan_rects_at(&[screen], &page, Change::Book, 1000);
+        assert_eq!(p.plan_rects_at(&[screen], &page, Change::Book, 2200)[0].waveform, Waveform::Fast);
+    }
+
+    #[test]
+    fn the_user_count_still_flashes_while_leafing() {
+        let mut p = pl();
+        p.set_full_every_pages(4);
+        let screen = Rect::new(0, 0, W, H);
+        let page = blank();
+        let mut full = 0;
+        for i in 0..12u64 {
+            let out = p.plan_rects_at(&[screen], &page, Change::Book, 1000 + i * 200);
+            full += (out[0].waveform == Waveform::Gc16 && out[0].full) as u32;
+        }
+        assert_eq!(full, 3);
+    }
+
+    fn fast(rect: Rect) -> Refresh {
+        Refresh { rect, waveform: Waveform::Fast, full: false }
+    }
+
+    #[test]
+    fn a_picture_goes_out_fast_as_dots_and_text_as_it_is() {
+        let screen = Rect::new(0, 0, W, H);
+        let mut f = blank();
+        // A cover in a middle grey, a line of black text with smooth edges, a thin grey rule.
+        let cover = Rect::new(20, 20, 80, 120);
+        fill(&mut f, cover, 119);
+        fill(&mut f, Rect::new(20, 200, 150, 4), 0);
+        fill(&mut f, Rect::new(20, 199, 150, 1), 136);
+        fill(&mut f, Rect::new(20, 204, 150, 1), 136);
+        fill(&mut f, Rect::new(20, 250, 150, 2), 204);
+        let out = make_dots(&f, W, H, &[fast(screen)]).expect("there are greys in a picture");
+        let at = |x: i32, y: i32| out[(y as u32 * W + x as u32) as usize];
+        // Inside the cover: black and white only, about as many black as the grey is dark.
+        let mut black = 0;
+        let inner = Rect::new(cover.x + 4, cover.y + 4, cover.w - 8, cover.h - 8);
+        for y in inner.y..inner.bottom() {
+            for x in inner.x..inner.right() {
+                assert!(at(x, y) == 0 || at(x, y) == 255);
+                black += (at(x, y) == 0) as u32;
+            }
+        }
+        let share = black * 100 / (inner.w * inner.h);
+        assert!((45..=62).contains(&share), "{share} % black for a grey of 119");
+        // The text, its edges and the rule are as they were.
+        for (x, y) in [(50, 201), (50, 199), (50, 204), (50, 250), (5, 5)] {
+            assert_eq!(at(x, y), f[(y as u32 * W + x as u32) as usize], "({x}, {y})");
+        }
+        // The same picture again gives the same dots: nothing moves that did not change.
+        assert_eq!(make_dots(&f, W, H, &[fast(cover)]).unwrap()[..], out[..]);
+    }
+
+    #[test]
+    fn dots_only_where_a_refresh_goes_out_in_two_levels() {
+        let mut f = blank();
+        fill(&mut f, Rect::new(20, 20, 80, 120), 119);
+        let screen = Rect::new(0, 0, W, H);
+        // Greys are sent as they are in the grey modes.
+        for wf in [Waveform::Gl16, Waveform::Gc16, Waveform::Du] {
+            assert!(make_dots(&f, W, H, &[Refresh { rect: screen, waveform: wf, full: false }]).is_none(), "{wf:?}");
+        }
+        // Only inside the rectangle that goes fast.
+        let part = Rect::new(0, 0, W, 60);
+        let out = make_dots(&f, W, H, &[fast(part), Refresh { rect: Rect::new(0, 60, W, 240), waveform: Waveform::Gl16, full: false }]).unwrap();
+        assert!(out[(30 * W + 50) as usize] != 119);
+        assert_eq!(out[(100 * W + 50) as usize], 119);
+        // Black and white alone: nothing to do.
+        let mut bw = blank();
+        fill(&mut bw, Rect::new(20, 20, 80, 120), 0);
+        assert!(make_dots(&bw, W, H, &[fast(screen)]).is_none());
     }
 }

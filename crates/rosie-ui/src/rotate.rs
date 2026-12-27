@@ -155,8 +155,12 @@ pub fn page_key(rot: Rotation, key: Key) -> Key {
 
 /// The UI frame as the panel's portrait frame, `pw` x `ph` (a new buffer).
 pub fn turn_pixels(rot: Rotation, c: &Canvas) -> Vec<u8> {
-    let (w, h) = (c.width as usize, c.height as usize);
-    let src = &c.pixels;
+    turn(rot, &c.pixels, c.width, c.height)
+}
+
+/// The same for pixels that are not a canvas's own: `src` is `w` x `h`.
+pub fn turn(rot: Rotation, src: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
     let mut dst = vec![255u8; w * h];
     match rot {
         Rotation::R0 => dst.copy_from_slice(src),
@@ -186,12 +190,15 @@ pub fn turn_pixels(rot: Rotation, c: &Canvas) -> Vec<u8> {
     dst
 }
 
-/// `display.present`, turned to the panel.
+/// `display.present`, turned to the panel. What goes out in a mode of two levels is sent
+/// with its greys as dots ([`crate::refresh::dots`]).
 pub fn present(display: &mut dyn Display, rot: Rotation, c: &Canvas, plan: &[Refresh]) -> io::Result<()> {
+    let dotted = crate::refresh::dots(&c.pixels, c.width, c.height, plan);
+    let pixels = dotted.as_deref().unwrap_or(&c.pixels);
     if rot == Rotation::R0 {
-        return display.present(&c.frame(), plan);
+        return display.present(&Frame { width: c.width, height: c.height, pixels }, plan);
     }
-    let px = turn_pixels(rot, c);
+    let px = turn(rot, pixels, c.width, c.height);
     let (pw, ph) = if rot.is_landscape() { (c.height, c.width) } else { (c.width, c.height) };
     let frame = Frame { width: pw, height: ph, pixels: &px };
     let plan: Vec<Refresh> = plan.iter().map(|r| Refresh { rect: rect(rot, r.rect, c.width, c.height), ..*r }).collect();

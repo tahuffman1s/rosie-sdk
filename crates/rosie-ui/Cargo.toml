@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
 rosie-platform.workspace = true
+tusche.workspace = true
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 resvg = { version = "0.47", default-features = false }
 

@@ -147,3 +147,19 @@ fn a_full_refresh_takes_the_shadows_of_the_quick_modes_away() {
     r.rest();
     assert_eq!((r.wrong(), r.panel.shadows()), (0, 0), "{left} before");
 }
+
+#[test]
+fn leafing_through_a_book_ends_with_the_page_right() {
+    for direct in [false, true] {
+        let mut r = Rig::new(direct);
+        r.draw(&screen(0), Change::Book, 0);
+        r.rest();
+        // Pages with pictures, each turned before the last one's grey update would be done.
+        for n in 1..=8 {
+            r.draw(&screen(n), Change::Book, 250);
+        }
+        assert!(r.planner.cleanup_pending(), "the pages went by in two levels");
+        r.rest();
+        assert_eq!(r.wrong(), 0, "direct {direct}");
+    }
+}
