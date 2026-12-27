@@ -60,6 +60,9 @@
 //! never dropped: it only goes away when the cleanup is emitted or a full flash cleans everything.
 //! A non-Fast, non-A2 update that completely covers a fast-dirty tile also clears its flag.
 //!
+//! With [`Planner::set_foresee`] (off unless asked for) the clean-up's choice between Gl16
+//! and Gc16 is made by the shadows foreseen and not by the tile's count: see there.
+//!
 //! Sampling cost per call: image/bilevel checks read every 4th pixel of every 4th row of the
 //! changed (merged) rects only, i.e. about 1/16 of the changed area; a rect that looks bilevel
 //! is then confirmed exactly (as before) before Du is used.
@@ -221,6 +224,8 @@ pub struct Planner {
     pages: u32,
     /// When the last page of a book was turned.
     last_page: Option<u64>,
+    /// Shadows foreseen ([`Planner::set_foresee`]): off unless switched on.
+    shadows: Option<Shadows>,
     forced: bool,
     policy: Policy,
     fast_available: bool,
@@ -233,6 +238,98 @@ pub struct Planner {
     /// Last time seen; the old `plan`/`plan_rects` wrappers run at this time.
     now: u64,
     decisions: Vec<Decision>,
+}
+
+/// Cleaning by the shadows foreseen: see [`Planner::set_foresee`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Foresee {
+    /// What the panel's quick modes are taken to leave ([`tusche::ghost`]): careful guesses
+    /// until fitted to a panel.
+    pub weights: tusche::Weights,
+    /// From here the clean-up of a fast area is a flash of it: what its pixels are off on
+    /// average, in hundredths of a 255th of the way from black to white, a pixel on a flat
+    /// part of the picture counted twice. 0: never.
+    pub flash: u32,
+    /// How long the quick mode takes to turn a pixel (ms): one turned again sooner was
+    /// still on its way, and is taken to be left further off.
+    pub turn_ms: u64,
+}
+
+impl Default for Foresee {
+    /// A flash where nearly every pixel of a flat area is one quick turn off (that is
+    /// 2400 with these weights, less at the area's edges).
+    fn default() -> Foresee {
+        Foresee { weights: tusche::Weights::default(), flash: 2000, turn_ms: 120 }
+    }
+}
+
+/// The count itself, and what the panel is taken to show (a byte a pixel).
+struct Shadows {
+    opts: Foresee,
+    ghost: tusche::Ghost,
+    panel: Vec<u8>,
+    /// What a refresh gives the panel, written before it is counted.
+    sent: Vec<u8>,
+    /// What was foreseen on each area of the last clean-up, before it was cleaned.
+    seen: Vec<(Rect, u32)>,
+}
+
+impl Shadows {
+    fn new(opts: Foresee, width: u32, height: u32) -> Shadows {
+        let n = (width * height) as usize;
+        Shadows { opts, ghost: tusche::Ghost::new(width as usize, height as usize, opts.weights), panel: vec![255; n], sent: vec![255; n], seen: Vec::new() }
+    }
+
+    /// What is foreseen on `r` as it would be seen on `picture`: the average of its pixels,
+    /// in hundredths (see [`Foresee::flash`]).
+    fn on(&self, r: Rect, picture: &[u8]) -> u32 {
+        let area = (r.w as u64 * r.h as u64).max(1);
+        (self.ghost.seen(tusche::Rect::new(r.x, r.y, r.w, r.h), picture) * 100 / area) as u32
+    }
+
+    /// `out` of `frame` went to the panel at `now`.
+    fn count(&mut self, out: &[Refresh], frame: &[u8], width: u32, height: u32, now: u64) {
+        let screen = Rect::new(0, 0, width, height);
+        if frame.len() < self.panel.len() {
+            return;
+        }
+        // The modes of two levels are given dots where `dots` makes them, else cut at half.
+        let dotted = dots(frame, width, height, out);
+        for rf in out {
+            let r = rf.rect.intersect(&screen);
+            if r.is_empty() {
+                continue;
+            }
+            let mode = match rf.waveform {
+                Waveform::Gc16 | Waveform::Init => tusche::Mode::Flash,
+                Waveform::Gl16 if rf.full => tusche::Mode::Flash,
+                Waveform::Gl16 => tusche::Mode::Grey,
+                Waveform::Du4 => tusche::Mode::Quick4,
+                Waveform::Du => tusche::Mode::Mono,
+                Waveform::Direct => tusche::Mode::Direct,
+                Waveform::A2 | Waveform::Fast => tusche::Mode::Quick,
+            };
+            let two = matches!(rf.waveform, Waveform::A2 | Waveform::Fast | Waveform::Direct | Waveform::Du);
+            let w = width as usize;
+            for y in r.y as usize..r.bottom() as usize {
+                let (a, b) = (y * w + r.x as usize, y * w + r.right() as usize);
+                if two {
+                    let from = dotted.as_deref().unwrap_or(frame);
+                    for i in a..b {
+                        self.sent[i] = if from[i] < 128 { 0 } else { 255 };
+                    }
+                } else {
+                    self.sent[a..b].copy_from_slice(&frame[a..b]);
+                }
+            }
+            let turn = if rf.waveform == Waveform::Direct { self.opts.turn_ms / 2 } else { self.opts.turn_ms };
+            self.ghost.sent(tusche::Rect::new(r.x, r.y, r.w, r.h), &self.panel, &self.sent, mode, now, turn);
+            for y in r.y as usize..r.bottom() as usize {
+                let (a, b) = (y * w + r.x as usize, y * w + r.right() as usize);
+                self.panel[a..b].copy_from_slice(&self.sent[a..b]);
+            }
+        }
+    }
 }
 
 struct Sample {
@@ -252,6 +349,7 @@ impl Planner {
             first_screen: true,
             pages: 0,
             last_page: None,
+            shadows: None,
             forced: false,
             policy: Policy::default(),
             fast_available: false,
@@ -287,6 +385,34 @@ impl Planner {
         self.direct_available = available;
     }
 
+    /// Clean by the shadows foreseen, or (`None`, as it is unless this is called) by count.
+    ///
+    /// The clean-up of an area that was shown fast is a grey update, or a flash of the area
+    /// when it has been through much. By count, "much" is how many updates its tiles had
+    /// since their last flash. Foreseen, it is what Tusche's count of shadows
+    /// ([`tusche::ghost`]) says the quick modes have left there, pixel by pixel, from what
+    /// was really sent: a pixel turned there and back owes nothing, one that did not
+    /// change was not driven, and a shadow counts twice on a flat part of the picture,
+    /// where it would be seen. The flashes while reading (the page count and the ghost
+    /// budget) are not changed by this: they answer what grey updates leave, which the
+    /// count does not cover.
+    ///
+    /// The weights are guesses until fitted to the panel ([`tusche::ghost::fit`]); what was
+    /// foreseen at each clean-up is in [`foreseen`](Self::foreseen), for trying bounds.
+    pub fn set_foresee(&mut self, opts: Option<Foresee>) {
+        match (opts, &mut self.shadows) {
+            (None, _) => self.shadows = None,
+            (Some(o), Some(s)) if s.opts.weights == o.weights => s.opts = o,
+            (Some(o), _) => self.shadows = Some(Shadows::new(o, self.width, self.height)),
+        }
+    }
+
+    /// With [`set_foresee`](Self::set_foresee) on: the areas of the last clean-up and what
+    /// was foreseen on each before it (see [`Foresee::flash`]).
+    pub fn foreseen(&self) -> &[(Rect, u32)] {
+        self.shadows.as_ref().map_or(&[], |s| &s.seen)
+    }
+
     /// The screen has another size (the UI was turned by a quarter turn): the tiles start
     /// clean and the next plan is a GC16 full screen.
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -296,6 +422,9 @@ impl Planner {
         self.tiles_x = tiles_x;
         self.tiles_y = tiles_y;
         self.tiles = vec![Tile::default(); (tiles_x * tiles_y) as usize];
+        if let Some(s) = &mut self.shadows {
+            *s = Shadows::new(s.opts, width, height);
+        }
         self.deadline = None;
         self.forced = true;
     }
@@ -320,23 +449,32 @@ impl Planner {
         self.deadline.map(|d| d.saturating_sub(now_ms))
     }
 
-    /// Due cleanups. `shown` (the screen pixels) is reserved for future waveform choices.
-    pub fn tick(&mut self, now_ms: u64, _shown: &[u8]) -> Vec<Refresh> {
+    /// Due cleanups. `shown`: the screen's pixels, as the app drew them.
+    pub fn tick(&mut self, now_ms: u64, shown: &[u8]) -> Vec<Refresh> {
         self.now = self.now.max(now_ms);
         self.decisions.clear();
         let mut out = Vec::new();
         if self.deadline.is_some_and(|d| self.now >= d) {
-            self.cleanup(&mut out);
+            self.cleanup(&mut out, shown);
         }
+        self.count(&out, shown);
         out
     }
 
     /// Clean up everything now (before suspend / leaving the app).
-    pub fn flush(&mut self, _shown: &[u8]) -> Vec<Refresh> {
+    pub fn flush(&mut self, shown: &[u8]) -> Vec<Refresh> {
         self.decisions.clear();
         let mut out = Vec::new();
-        self.cleanup(&mut out);
+        self.cleanup(&mut out, shown);
+        self.count(&out, shown);
         out
+    }
+
+    /// What went out is counted by the shadows foreseen, where they are kept.
+    fn count(&mut self, out: &[Refresh], frame: &[u8]) {
+        if let Some(s) = &mut self.shadows {
+            s.count(out, frame, self.width, self.height, self.now);
+        }
     }
 
     /// Old entry point: runs at the last time the planner saw (no time passes), and with the
@@ -356,6 +494,12 @@ impl Planner {
     }
 
     pub fn plan_rects_at(&mut self, rects: &[Rect], next: &[u8], change: Change, now_ms: u64) -> Vec<Refresh> {
+        let out = self.decide(rects, next, change, now_ms);
+        self.count(&out, next);
+        out
+    }
+
+    fn decide(&mut self, rects: &[Rect], next: &[u8], change: Change, now_ms: u64) -> Vec<Refresh> {
         self.now = self.now.max(now_ms);
         self.decisions.clear();
         let mut out = Vec::new();
@@ -367,7 +511,7 @@ impl Planner {
         }
         // A cleanup that came due while nobody ticked goes out first.
         if self.deadline.is_some_and(|d| self.now >= d) {
-            self.cleanup(&mut out);
+            self.cleanup(&mut out, next);
         }
         if clipped.is_empty() {
             return out;
@@ -609,7 +753,7 @@ impl Planner {
     }
 
     /// Emit the cleanup for every fast-dirty tile.
-    fn cleanup(&mut self, out: &mut Vec<Refresh>) {
+    fn cleanup(&mut self, out: &mut Vec<Refresh>, picture: &[u8]) {
         let (tx, ty) = (self.tiles_x, self.tiles_y);
         let mut rects = Vec::new();
         for y in 0..ty {
@@ -620,11 +764,25 @@ impl Planner {
             }
         }
         self.deadline = None;
+        if let Some(s) = &mut self.shadows {
+            s.seen.clear();
+        }
         for rect in merge_rects(rects, 16) {
             let mut max = 0;
             self.for_tiles(&rect, |t| max = max.max(t.ghost));
-            if self.policy.bias == Bias::Quality || max > IMAGE_GHOST {
+            // By the shadows foreseen where they are kept, else by count.
+            let worn = match &mut self.shadows {
+                Some(s) if picture.len() >= s.panel.len() => {
+                    let seen = s.on(rect, picture);
+                    s.seen.push((rect, seen));
+                    s.opts.flash > 0 && seen >= s.opts.flash
+                }
+                _ => max > IMAGE_GHOST,
+            };
+            if self.policy.bias == Bias::Quality {
                 self.emit(out, rect, Waveform::Gc16, false, "cleanup", 1);
+            } else if worn {
+                self.emit(out, rect, Waveform::Gc16, false, if self.shadows.is_some() { "cleanup-shadows" } else { "cleanup" }, 1);
             } else {
                 self.emit(out, rect, Waveform::Gl16, false, "cleanup", 1);
             }
@@ -1487,5 +1645,113 @@ mod tests {
         let mut bw = blank();
         fill(&mut bw, Rect::new(20, 20, 80, 120), 0);
         assert!(make_dots(&bw, W, H, &[fast(screen)]).is_none());
+    }
+
+    /// A button of `r` pressed (black) or let go (white) on an otherwise white screen.
+    fn button(r: Rect, down: bool) -> Vec<u8> {
+        let mut f = blank();
+        fill(&mut f, r, if down { 0 } else { 255 });
+        f
+    }
+
+    #[test]
+    fn foreseen_a_fast_area_is_flashed_for_what_was_left_there_and_not_for_how_often() {
+        let r = Rect::new(64, 96, 64, 64);
+        let (up, down) = (button(r, false), button(r, true));
+        // By count: pressed and let go often enough, the clean-up is a flash of the area.
+        let mut p = pl();
+        for i in 0..40u64 {
+            p.plan_rects_at(&[r], if i % 2 == 0 { &down } else { &up }, Change::Pressed, i * 300);
+        }
+        let out = p.flush(&up);
+        assert_eq!((out[0].waveform, p.decisions()[0].reason), (Waveform::Gc16, "cleanup"));
+        // Foreseen: there and back, a pixel owes nothing. No flash, however often.
+        let mut p = pl();
+        p.set_foresee(Some(Foresee::default()));
+        for i in 0..40u64 {
+            p.plan_rects_at(&[r], if i % 2 == 0 { &down } else { &up }, Change::Pressed, i * 300);
+        }
+        let out = p.flush(&up);
+        assert_eq!(out[0].waveform, Waveform::Gl16);
+        assert_eq!(p.foreseen().len(), 1);
+        assert_eq!(p.foreseen()[0].1, 0, "40 turns, as many each way");
+    }
+
+    #[test]
+    fn foreseen_one_way_turns_and_rushed_ones_add_up_to_a_flash() {
+        let r = Rect::new(64, 96, 64, 64);
+        let (up, down) = (button(r, false), button(r, true));
+        let mut p = pl();
+        p.set_foresee(Some(Foresee::default()));
+        // Once, and it stays: every pixel of the area is one quick turn off, on a flat
+        // picture. That is past the bound.
+        p.plan_rects_at(&[r], &down, Change::Pressed, 1000);
+        let out = p.flush(&down);
+        let seen = p.foreseen()[0].1;
+        assert_eq!((out[0].waveform, p.decisions()[0].reason), (Waveform::Gc16, "cleanup-shadows"), "{seen}");
+        assert!(seen >= Foresee::default().flash, "{seen}");
+        // The flash took it away: the same area, cleaned again after a turn back and forth,
+        // is clean.
+        p.plan_rects_at(&[r], &up, Change::Pressed, 5000);
+        p.plan_rects_at(&[r], &down, Change::Pressed, 5600);
+        assert_eq!(p.flush(&down)[0].waveform, Waveform::Gl16);
+        // A bound of 0 never flashes; a few changed pixels in a big area do not either.
+        let mut p = pl();
+        p.set_foresee(Some(Foresee { flash: 0, ..Foresee::default() }));
+        p.plan_rects_at(&[r], &down, Change::Pressed, 1000);
+        assert_eq!(p.flush(&down)[0].waveform, Waveform::Gl16);
+        let mut p = pl();
+        p.set_foresee(Some(Foresee::default()));
+        let mut dot = blank();
+        fill(&mut dot, Rect::new(70, 100, 6, 6), 0);
+        p.plan_rects_at(&[r], &dot, Change::Pressed, 1000);
+        assert_eq!(p.flush(&dot)[0].waveform, Waveform::Gl16);
+    }
+
+    #[test]
+    fn foreseeing_changes_nothing_but_the_clean_up() {
+        // The same run of screens, pages, typing and presses with and without: the same
+        // refreshes but for the waveform of a clean-up.
+        let run = |foresee: bool| -> Vec<Refresh> {
+            let mut p = pl();
+            if foresee {
+                p.set_foresee(Some(Foresee { flash: 0, ..Foresee::default() }));
+            }
+            let screen = Rect::new(0, 0, W, H);
+            let mut all = Vec::new();
+            let mut prev = blank();
+            let mut now = 0;
+            for i in 0..60u32 {
+                let mut next = blank();
+                fill(&mut next, Rect::new(10 + (i % 5) as i32 * 20, 20, 60, 40), (i * 37 % 256) as u8);
+                fill(&mut next, Rect::new(20, 150, 100 + (i % 3) * 10, 12), 0);
+                let change = [Change::Screen, Change::Book, Change::Typing, Change::Pressed, Change::Scroll, Change::Content][i as usize % 6];
+                now += [200, 900, 2500][i as usize % 3];
+                all.extend(p.tick(now, &prev));
+                all.extend(if i % 4 == 0 { p.plan_rects_at(&[screen], &next, change, now) } else { p.plan_at(&prev, &next, change, now) });
+                prev = next;
+            }
+            all.extend(p.flush(&prev));
+            all
+        };
+        let (a, b) = (run(false), run(true));
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!((x.rect, x.full), (y.rect, y.full));
+            assert!(x.waveform == y.waveform || (x.waveform == Waveform::Gc16 && y.waveform == Waveform::Gl16), "{x:?} {y:?}");
+        }
+    }
+
+    #[test]
+    fn foreseeing_survives_a_turn_of_the_screen_and_is_switched_off_again() {
+        let mut p = pl();
+        p.set_foresee(Some(Foresee::default()));
+        p.resize(H, W);
+        let f = vec![255u8; (W * H) as usize];
+        let out = p.plan_rects_at(&[Rect::new(0, 0, H, W)], &f, Change::Screen, 10);
+        assert_eq!((out[0].waveform, out[0].full), (Waveform::Gc16, true));
+        assert!(p.foreseen().is_empty());
+        p.set_foresee(None);
+        assert!(p.foreseen().is_empty() && p.shadows.is_none());
     }
 }

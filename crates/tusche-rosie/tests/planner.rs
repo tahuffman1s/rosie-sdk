@@ -2,7 +2,7 @@
 //! (its own tests say that) but what the panel then shows.
 
 use rosie_app::rosie_platform::Rect;
-use rosie_app::rosie_ui::refresh::{Change, Planner};
+use rosie_app::rosie_ui::refresh::{Change, Foresee, Planner};
 use tusche_rosie::sim::Panel;
 
 const W: u32 = 400;
@@ -162,4 +162,31 @@ fn leafing_through_a_book_ends_with_the_page_right() {
         r.rest();
         assert_eq!(r.wrong(), 0, "direct {direct}");
     }
+}
+
+#[test]
+fn foreseen_the_clean_up_flashes_where_the_panel_has_shadows_and_they_go() {
+    // A dark panel comes up and stays: every pixel of it turned once, one way, quick.
+    let sheet = Rect::new(64, 320, 256, 192);
+    let left_after = |foresee: bool| -> (u64, u64) {
+        let mut r = Rig::new(false);
+        if foresee {
+            r.planner.set_foresee(Some(Foresee::default()));
+        }
+        r.draw(&screen(0), Change::Screen, 0);
+        r.rest();
+        let mut next = screen(0);
+        fill(&mut next, sheet, 0);
+        r.draw(&next, Change::Menu, 2000);
+        r.rest();
+        assert_eq!(r.wrong(), 0);
+        (r.panel.shadows(), r.planner.foreseen().first().map_or(0, |f| f.1 as u64))
+    };
+    // By count the clean-up is a grey update, which on this panel leaves what the quick
+    // mode left; foreseen, the area is flashed and the shadows are gone.
+    let (by_count, _) = left_after(false);
+    let (foreseen, seen) = left_after(true);
+    assert!(by_count > 0, "the simulated quick mode leaves shadows");
+    assert!(seen >= Foresee::default().flash as u64, "{seen} foreseen");
+    assert_eq!(foreseen, 0, "{by_count} left by count");
 }

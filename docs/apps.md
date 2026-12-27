@@ -405,6 +405,11 @@ end-of-text version. Without `.cursor`, `.on_tap_at` and `.cursor_keys` everythi
   (`rosie_ui::refresh::dots`; `rosie_ui::rotate::present` does it for a canvas). Rosie's own
   screens do this; the app loop sends nothing in those modes.
 
+- **Shadow tracking.** `prefs::foresee`: an experiment, off unless switched on, in which
+  the planner's clean-up of a fast area is decided by Tusche's count of the shadows the
+  quick modes left (`Planner::set_foresee`, `Planner::foreseen`). Rosie's own screens; the
+  app loop has no fast areas to clean.
+
 An app keeps its own settings in a file of the same form in its data folder:
 `Prefs::load(&cx.env().data)`, then `set` and `remove`, which save at once.
 

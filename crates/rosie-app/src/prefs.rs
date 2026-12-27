@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use rosie_ui::refresh::{Bias, Policy};
+use rosie_ui::refresh::{Bias, Foresee, Policy};
 use rosie_ui::rotate::{Mode, Rotation};
 
 pub const FILE: &str = "settings.txt";
@@ -117,6 +117,12 @@ pub const REFRESH_DIRECT: &str = "ui.refresh.direct"; // the direct mode in plac
 pub const REFRESH_GREYS: &str = "ui.refresh.quick_greys"; // grey updates in the panel's own shorter mode
 /// Greys as dots where a screen is shown in a quick mode (`rosie_ui::refresh::dots`).
 pub const REFRESH_DOTS: &str = "ui.refresh.dots";
+/// The clean-up of a fast area by the shadows foreseen and not by count
+/// (`rosie_ui::refresh::Planner::set_foresee`): off unless switched on.
+pub const REFRESH_FORESEE: &str = "ui.refresh.foresee";
+/// With it, the bound from which a clean-up is a flash (`Foresee::flash`), for trying
+/// values on a panel; not set, the planner's own.
+pub const REFRESH_FORESEE_FLASH: &str = "ui.refresh.foresee_flash";
 /// The size of the interface's text: `small`, `normal` or `large`.
 pub const TEXT_SIZE: &str = "ui.text_size";
 
@@ -145,6 +151,12 @@ pub fn quick_greys(prefs: &Prefs) -> bool {
 /// Pictures as dots while a screen is shown in a quick mode: on unless switched off.
 pub fn dots(prefs: &Prefs) -> bool {
     prefs.bool(REFRESH_DOTS, true)
+}
+
+/// Clean-ups by the shadows foreseen, if the user switched that on.
+pub fn foresee(prefs: &Prefs) -> Option<Foresee> {
+    let own = Foresee::default();
+    prefs.bool(REFRESH_FORESEE, false).then(|| Foresee { flash: prefs.get_or(REFRESH_FORESEE_FLASH, own.flash), ..own })
 }
 
 /// What the user's text size multiplies every size by (`Text::set_scale`).
@@ -231,5 +243,11 @@ mod tests {
         let pol = refresh_policy(&p);
         assert_eq!((pol.bias, pol.fast, pol.du, pol.direct), (Bias::Quality, false, true, false));
         assert_eq!(text_scale(&p), 1.15);
+        // Shadows foreseen: off until switched on, then with the planner's bound or the user's.
+        assert_eq!(foresee(&p), None);
+        p.set(REFRESH_FORESEE, "on");
+        assert_eq!(foresee(&p), Some(Foresee::default()));
+        p.set(REFRESH_FORESEE_FLASH, 900);
+        assert_eq!(foresee(&p).unwrap().flash, 900);
     }
 }
