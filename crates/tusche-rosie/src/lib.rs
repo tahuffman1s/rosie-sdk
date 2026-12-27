@@ -95,6 +95,10 @@ impl Display<'_> {
             Mode::Mono => (leaving(self.quick), false),
             Mode::Grey => (Waveform::Gl16, false),
             Mode::Flash => (Waveform::Gc16, true),
+            // A kind the display does not have (a top-up, so far): it says so
+            // (`supports`), so a presenter does not send it. Shown as the quick mode,
+            // which drives no dot that is on its side already.
+            _ => (self.quick, false),
         }
     }
 }
@@ -125,6 +129,11 @@ impl Panel for Display<'_> {
     }
 
     fn supports(&self, mode: Mode) -> bool {
-        mode != Mode::Direct || self.direct
+        match mode {
+            Mode::Quick | Mode::Quick4 | Mode::Mono | Mode::Grey | Mode::Flash => true,
+            Mode::Direct => self.direct,
+            // The driver has no top-up (tusche, docs/top-up.md), nor any kind to come.
+            _ => false,
+        }
     }
 }

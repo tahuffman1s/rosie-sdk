@@ -14,7 +14,7 @@ rosie-app = { path = "crates/rosie-app" }
 rosie-update = { path = "crates/rosie-update" }
 # The dot renderer that tusche-rosie puts on Rosie's display. Apps name the same commit as
 # this one; the job that moves them to a new SDK (tools/follow.sh) sees to it.
-tusche = { git = "https://github.com/tahuffman1s/tusche", rev = "883b5fc" }
+tusche = { git = "https://github.com/tahuffman1s/tusche", rev = "217ca3f" }
 
 [profile.release]
 opt-level = "s"
