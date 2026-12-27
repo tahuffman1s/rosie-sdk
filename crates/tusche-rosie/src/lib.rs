@@ -7,7 +7,7 @@ pub mod sim;
 
 use rosie_app::rosie_platform::{Frame, Rect, Refresh, Waveform};
 use rosie_app::Ctx;
-use tusche::{Full, Mode, Panel, Update};
+use tusche::{Mode, Panel, Refused, Update};
 
 /// The display's quickest mode of two levels: the fast one where the panel has it.
 pub fn quickest(cx: &mut Ctx) -> Waveform {
@@ -103,19 +103,48 @@ impl Display<'_> {
     }
 }
 
+/// How Tusche is told that the display did not take a call. With the mode for moving
+/// pictures on, a display that has no room says `WouldBlock` (`Display::game_mode`): the
+/// same again a moment later. Anything else (no power, too cold, a fault of the device)
+/// is not for want of room, and a presenter says so to its program (`Flush::Failed`).
+pub fn refused(e: &std::io::Error) -> Refused {
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock => Refused::Full,
+        _ => Refused::Failed,
+    }
+}
+
+/// As many rectangles as a call is taken to have without asking for memory: a presenter
+/// sends a handful (`Pace::max_rects`, and those of a clean-up or a top-up).
+const AT_ONCE: usize = 24;
+
 impl Panel for Display<'_> {
-    fn present(&mut self, frame: &tusche::Frame, updates: &[Update]) -> Result<(), Full> {
-        let list: Vec<Refresh> = updates
-            .iter()
-            .map(|u| {
-                let (waveform, full) = self.waveform(u.mode);
-                Refresh {
-                    rect: rect(u.rect),
-                    waveform,
-                    full,
-                }
-            })
-            .collect();
+    fn present(&mut self, frame: &tusche::Frame, updates: &[Update]) -> Result<(), Refused> {
+        let refresh = |u: &Update| {
+            let (waveform, full) = self.waveform(u.mode);
+            Refresh {
+                rect: rect(u.rect),
+                waveform,
+                full,
+            }
+        };
+        // On the stack where they fit, so that a flush asks for no memory here either.
+        let none = Refresh {
+            rect: Rect::new(0, 0, 0, 0),
+            waveform: self.quick,
+            full: false,
+        };
+        let mut few = [none; AT_ONCE];
+        let many: Vec<Refresh>;
+        let list: &[Refresh] = if updates.len() <= AT_ONCE {
+            for (slot, u) in few.iter_mut().zip(updates) {
+                *slot = refresh(u);
+            }
+            &few[..updates.len()]
+        } else {
+            many = updates.iter().map(refresh).collect();
+            &many
+        };
         let frame = Frame {
             width: frame.width as u32,
             height: frame.height as u32,
@@ -124,8 +153,8 @@ impl Panel for Display<'_> {
         self.cx
             .platform_mut()
             .display
-            .present(&frame, &list)
-            .map_err(|_| Full)
+            .present(&frame, list)
+            .map_err(|e| refused(&e))
     }
 
     fn supports(&self, mode: Mode) -> bool {
@@ -134,6 +163,25 @@ impl Panel for Display<'_> {
             Mode::Direct => self.direct,
             // The driver has no top-up (tusche, docs/top-up.md), nor any kind to come.
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn a_display_without_room_is_full_and_any_other_error_a_failure() {
+        let no_room = Error::new(ErrorKind::WouldBlock, "too many updates in flight");
+        assert_eq!(refused(&no_room), Refused::Full);
+        for kind in [
+            ErrorKind::Other,
+            ErrorKind::NotFound,
+            ErrorKind::InvalidInput,
+        ] {
+            assert_eq!(refused(&Error::new(kind, "the panel")), Refused::Failed);
         }
     }
 }
