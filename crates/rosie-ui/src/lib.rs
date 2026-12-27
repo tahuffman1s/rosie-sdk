@@ -7,6 +7,7 @@ pub mod gesture;
 pub mod icons;
 pub mod pointer;
 pub mod refresh;
+pub mod rotate;
 pub mod svg;
 pub mod text;
 pub mod theme;

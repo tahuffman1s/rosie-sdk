@@ -132,6 +132,8 @@ pub struct Ctx {
     link: Option<Link>,
     /// The keyboard Rosie was last asked to show: this app draws nothing in its rows.
     soft: Option<Placed>,
+    /// Rosie's settings as they were when the app started.
+    settings: crate::prefs::Prefs,
 }
 
 /// The rows of the screen a keyboard laid out at `p` takes: the whole width.
@@ -164,9 +166,14 @@ const WIFI_EVERY: Duration = Duration::from_secs(5);
 impl Ctx {
     fn new(platform: Platform, env: AppEnv) -> Ctx {
         let (w, h) = platform.display.size();
+        let mut platform = platform;
         let mut planner = Planner::new(w, h);
         // The panel's first update must be a full GC16.
         planner.force_full();
+        // The panel as the user chose it in Rosie (Settings, Screen).
+        let settings = crate::prefs::of_rosie(&platform.system.paths(), platform.name == "sim");
+        planner.set_policy(crate::prefs::refresh_policy(&settings));
+        platform.display.quick_greys(crate::prefs::quick_greys(&settings));
         let link = env.keyboard.as_deref().and_then(|path| match Link::open(path) {
             Ok(l) => Some(l),
             Err(e) => {
@@ -178,6 +185,7 @@ impl Ctx {
         Ctx {
             link,
             soft: None,
+            settings,
             platform,
             text: Text::new(),
             env,
@@ -242,6 +250,23 @@ impl Ctx {
 
     pub fn env(&self) -> &AppEnv {
         &self.env
+    }
+
+    /// Rosie's settings (its `settings.txt`), as they were when the app started: what the
+    /// user chose there. The app loop already refreshes the panel as they say
+    /// ([`crate::prefs::refresh_policy`]); the size of the interface's text is
+    /// [`user_text_scale`](Self::user_text_scale). Read only: an app keeps its own settings
+    /// in its data folder ([`crate::prefs::Prefs::load`]).
+    pub fn settings(&self) -> &crate::prefs::Prefs {
+        &self.settings
+    }
+
+    /// What the user's text size (Settings, Fonts) multiplies sizes by: 0.9, 1.0 or 1.15.
+    /// An app whose pages are laid out by the widgets can follow it with
+    /// `cx.text_mut().set_scale(cx.user_text_scale())`; one that places text at fixed
+    /// places should not.
+    pub fn user_text_scale(&self) -> f32 {
+        crate::prefs::text_scale(&self.settings)
     }
 
     pub fn platform_mut(&mut self) -> &mut Platform {
