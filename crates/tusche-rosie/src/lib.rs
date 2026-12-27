@@ -48,6 +48,7 @@ pub fn mode(waveform: Waveform, full: bool) -> Mode {
     match waveform {
         Waveform::A2 | Waveform::Fast => Mode::Quick,
         Waveform::Direct => Mode::Direct,
+        Waveform::TopUp => Mode::TopUp,
         Waveform::Du4 => Mode::Quick4,
         Waveform::Du => Mode::Mono,
         Waveform::Gl16 if !full => Mode::Grey,
@@ -71,16 +72,25 @@ pub struct Display<'a> {
     pub quick: Waveform,
     /// The display has its direct mode now ([`Display::new`] asks it).
     pub direct: bool,
+    /// The display has a top-up now (the same; eros's driver has one only where its
+    /// `top_up` setting allows it, which it does not as it comes).
+    pub top_up: bool,
 }
 
 impl<'a> Display<'a> {
     /// The display as it is now: whether it has its direct mode is asked here, so make
     /// one for every flush (the answer is the display's own, kept for a few seconds).
+    /// So is whether it has a top-up.
     /// Tusche's presenter then sends what moves direct while it has, and in `quick` when
     /// it has not.
     pub fn new(cx: &'a mut Ctx, quick: Waveform) -> Display<'a> {
-        let direct = cx.platform_mut().display.caps().direct;
-        Display { cx, quick, direct }
+        let caps = cx.platform_mut().display.caps();
+        Display {
+            cx,
+            quick,
+            direct: caps.direct,
+            top_up: caps.top_up,
+        }
     }
 }
 
@@ -95,9 +105,11 @@ impl Display<'_> {
             Mode::Mono => (leaving(self.quick), false),
             Mode::Grey => (Waveform::Gl16, false),
             Mode::Flash => (Waveform::Gc16, true),
-            // A kind the display does not have (a top-up, so far): it says so
-            // (`supports`), so a presenter does not send it. Shown as the quick mode,
-            // which drives no dot that is on its side already.
+            // Driven only where the display has it; elsewhere it drives nothing.
+            Mode::TopUp => (Waveform::TopUp, false),
+            // A kind the display does not know: it says so (`supports`), so a presenter
+            // does not send it. Shown as the quick mode, which drives no dot that is on
+            // its side already.
             _ => (self.quick, false),
         }
     }
@@ -161,7 +173,8 @@ impl Panel for Display<'_> {
         match mode {
             Mode::Quick | Mode::Quick4 | Mode::Mono | Mode::Grey | Mode::Flash => true,
             Mode::Direct => self.direct,
-            // The driver has no top-up (tusche, docs/top-up.md), nor any kind to come.
+            Mode::TopUp => self.top_up,
+            // Nor any kind to come.
             _ => false,
         }
     }

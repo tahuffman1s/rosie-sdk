@@ -27,6 +27,8 @@ pub struct ErosDisplay {
     gl16: bool,
     /// The kernel refused waveform 9 (EINVAL): no Direct for the rest of the process.
     no_direct: bool,
+    /// The kernel does not know the top-up (it answered EINVAL to one).
+    no_topup: bool,
     /// The last INFO answer and when it was read.
     info: Option<(ioctl::Info, Instant)>,
     /// [`Display::game_mode`] is on.
@@ -112,6 +114,7 @@ impl ErosDisplay {
             no_fast: false,
             gl16: false,
             no_direct: false,
+            no_topup: false,
             info: Some((info, Instant::now())),
             game: false,
             no_turn: false,
@@ -197,6 +200,27 @@ impl ErosDisplay {
 
     fn direct_ok(&self) -> bool {
         !self.no_direct && self.fast_ok() && self.info.is_some_and(|(i, _)| i.frames[9] > 0)
+    }
+
+    fn topup_ok(&self) -> bool {
+        !self.no_topup && self.fast_ok() && self.info.is_some_and(|(i, _)| i.frames[10] > 0)
+    }
+
+    /// A top-up: waveform 10 when the panel has it now, else nothing at all. An EINVAL (a
+    /// kernel before the mode) turns it off for good; that is no error to the caller, who
+    /// was told by `caps` that there is none, or is told from now on.
+    fn send_topup(&mut self, req: UpdateReq) -> io::Result<()> {
+        self.read_info(false);
+        if !self.topup_ok() {
+            return Ok(());
+        }
+        match self.send(req) {
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
+                self.no_topup = true;
+                Ok(())
+            }
+            r => r,
+        }
     }
 
     /// A Direct request: waveform 9 when the panel has it now, else the same as Fast. An
@@ -333,6 +357,7 @@ fn waveform_id(w: Waveform) -> u32 {
         Waveform::Du4 => ioctl::WF_DU4,
         Waveform::Fast => ioctl::WF_FAST,
         Waveform::Direct => ioctl::WF_DIRECT,
+        Waveform::TopUp => ioctl::WF_TOPUP,
     }
 }
 
@@ -391,7 +416,9 @@ impl Display for ErosDisplay {
             if r.is_empty() {
                 continue;
             }
-            let bilevel = self.copy_rect(frame, r);
+            // A top-up is for the picture the panel was last asked to show: nothing is
+            // copied, so the driver holds every pixel against that one.
+            let bilevel = rf.waveform != Waveform::TopUp && self.copy_rect(frame, r);
             let p = portrait_to_panel_rect(r, self.panel_h);
             let req = UpdateReq {
                 x: p.x as u32,
@@ -399,11 +426,13 @@ impl Display for ErosDisplay {
                 width: p.w,
                 height: p.h,
                 waveform: if rf.waveform == Waveform::Gl16 && self.gl16 { ioctl::WF_GL16 } else { waveform_id(rf.waveform) },
-                flags: if rf.full { ioctl::UPD_FULL } else { 0 },
+                flags: if rf.full && rf.waveform != Waveform::TopUp { ioctl::UPD_FULL } else { 0 },
                 marker: 0,
                 reserved: 0,
             };
-            if rf.waveform == Waveform::Fast {
+            if rf.waveform == Waveform::TopUp {
+                self.send_topup(req)?;
+            } else if rf.waveform == Waveform::Fast {
                 self.send_fast(req, bilevel)?;
             } else if rf.waveform == Waveform::Direct {
                 self.send_direct(req, bilevel)?;
@@ -418,6 +447,7 @@ impl Display for ErosDisplay {
         DisplayCaps {
             fast: self.fast_ok(),
             direct: self.direct_ok(),
+            top_up: self.topup_ok(),
             temperature: info.map(|i| i.temperature),
         }
     }
@@ -486,6 +516,8 @@ mod tests {
         busy: Rc<Cell<u32>>,
         turn: Rc<Cell<bool>>,
         reject_direct: Rc<Cell<bool>>,
+        topup_frames: Rc<Cell<u32>>,
+        reject_topup: Rc<Cell<bool>>,
     }
     impl Drop for Fix {
         fn drop(&mut self) {
@@ -515,11 +547,12 @@ mod tests {
         rec.reject_fast.set(reject_fast);
         rec.direct_frames.set(direct_frames);
         let reject_direct = rec.reject_direct.clone();
+        let (topup_frames, reject_topup) = (rec.topup_frames.clone(), rec.reject_topup.clone());
         let calls = rec.calls.clone();
         let busy = rec.busy.clone();
         let turn = rec.reject_turn.clone();
         let d = ErosDisplay::with_ioctl(f, Box::new(rec)).unwrap();
-        Fix { d, path, calls, busy, turn, reject_direct }
+        Fix { d, path, calls, busy, turn, reject_direct, topup_frames, reject_topup }
     }
 
     fn pattern() -> Vec<u8> {
@@ -691,6 +724,42 @@ mod tests {
     }
 
     #[test]
+    fn a_top_up_sends_waveform_10_where_the_panel_has_it_and_nothing_where_not() {
+        let r = Rect::new(0, 0, 8, 8);
+        let white = vec![255u8; 825 * 1200];
+        let black = vec![0u8; 825 * 1200];
+        // No top-up in the panel (frames[10] 0, as the driver comes): nothing is sent.
+        let mut f = fix_direct(36, false, 18);
+        f.d.present(&frame(&white), &[]).unwrap();
+        assert!(!f.d.caps().top_up);
+        let before = updates(&f).len();
+        f.d.present(&frame(&white), &[rf(r, Waveform::TopUp, false)]).unwrap();
+        assert_eq!(updates(&f).len(), before);
+        // The panel has one: waveform 10 over the area, never full, and the frame given
+        // with it is not copied (a top-up is for what the panel was last asked to show).
+        f.topup_frames.set(12);
+        f.d.read_info(true);
+        assert!(f.d.caps().top_up);
+        let shown = std::fs::read(&f.path).unwrap();
+        f.d.present(&frame(&black), &[rf(r, Waveform::TopUp, true)]).unwrap();
+        let u = *updates(&f).last().unwrap();
+        assert_eq!((u.waveform, u.flags & ioctl::UPD_FULL, u.width, u.height), (ioctl::WF_TOPUP, 0, 8, 8));
+        assert_eq!(std::fs::read(&f.path).unwrap(), shown, "the frame buffer is as it was");
+        // A kernel that reports the frames but refuses the mode: no error, and not asked again.
+        f.reject_topup.set(true);
+        f.d.present(&frame(&black), &[rf(r, Waveform::TopUp, false)]).unwrap();
+        assert!(!f.d.caps().top_up);
+        let before = updates(&f).len();
+        f.d.present(&frame(&black), &[rf(r, Waveform::TopUp, false)]).unwrap();
+        assert_eq!(updates(&f).len(), before);
+        // Without Fast there is no top-up either.
+        let mut f = fix_direct(0, false, 0);
+        f.topup_frames.set(12);
+        f.d.present(&frame(&white), &[]).unwrap();
+        assert!(!f.d.caps().top_up);
+    }
+
+    #[test]
     fn direct_sends_waveform_9_where_the_panel_has_it_and_fast_where_not() {
         let r = Rect::new(0, 0, 8, 8);
         let p = vec![0u8; 825 * 1200];
@@ -830,9 +899,9 @@ mod tests {
     #[test]
     fn caps_reports_frames_and_temperature() {
         let mut f = fix_with(0, false);
-        assert_eq!(f.d.caps(), DisplayCaps { fast: false, direct: false, temperature: Some(22) });
+        assert_eq!(f.d.caps(), DisplayCaps { fast: false, direct: false, top_up: false, temperature: Some(22) });
         let mut g = fix_with(3, false);
-        assert_eq!(g.d.caps(), DisplayCaps { fast: true, direct: false, temperature: Some(22) });
+        assert_eq!(g.d.caps(), DisplayCaps { fast: true, direct: false, top_up: false, temperature: Some(22) });
         // INFO is cached: no further call within 10 s
         let n = g.calls.borrow().iter().filter(|c| **c == Call::Info).count();
         g.d.caps();

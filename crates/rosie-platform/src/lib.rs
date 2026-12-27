@@ -94,6 +94,16 @@ pub enum Waveform {
     /// a quality refresh, as after `Fast`. Where the panel has no such mode
     /// ([`DisplayCaps::direct`]) it is shown as `Fast`.
     Direct,
+    /// A top-up, for moving pictures: the pixels of the area that `Fast` or `Direct` left
+    /// near black or white, that are at rest and as the picture last sent has them, are
+    /// driven a little further the way they went (eros driver: `EROS_WF_TOPUP`). No pixel
+    /// changes and none that is being driven is touched, so it can be sent while the rest
+    /// of the picture moves. The frame given with it is not copied: a top-up is for what
+    /// the panel was last asked to show. What it drives is owed and paid by the pixel's
+    /// next change, which takes as much longer, and the area must later get a quality
+    /// refresh, as after `Fast`. `full` means nothing to it. Where the panel has no such
+    /// mode ([`DisplayCaps::top_up`]) nothing is driven.
+    TopUp,
 }
 
 /// One area to show, and how.
@@ -162,6 +172,10 @@ pub struct DisplayCaps {
     /// while a program runs: the panel has it only when warm enough and when the
     /// driver's `direct` setting allows it.
     pub direct: bool,
+    /// `Waveform::TopUp` is available (else it drives nothing). As `direct`, it can come
+    /// and go; the eros driver has it only where its `top_up` setting allows it, which it
+    /// does not by default.
+    pub top_up: bool,
     /// Panel temperature in degrees C at the last measurement, when known.
     pub temperature: Option<i32>,
 }

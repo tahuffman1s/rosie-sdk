@@ -304,6 +304,14 @@ when the panel is full and cleans by the shadows it foresees: the crate `tusche-
 it on Rosie's display (`tusche_rosie::Display`), and Inkboy, Inkfiend and Inkblade are made
 so.
 
+A panel that fails (no power, too cold, a fault of the device) is told apart from one
+that is full: the presenter's flush answers `Flush::Failed`, not `Flush::Full`, and a game
+can stop asking. What moves leaves a pixel a little short of black or white; where the
+display has a top-up (`DisplayCaps::top_up`, `Waveform::TopUp`: eros's driver has one, off
+unless its `top_up` setting is 1) a presenter that is given `Options::top_up` drives those
+pixels the rest of the way while the picture goes on moving. Without one, nothing is sent
+for it.
+
 ### Trying what the panel would show
 
 `tusche_rosie::sim::Panel` is Tusche's simulated panel taking Rosie's refreshes: pixels that

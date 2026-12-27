@@ -300,7 +300,14 @@ impl Shadows {
             if r.is_empty() {
                 continue;
             }
+            if rf.waveform == Waveform::TopUp {
+                // No pixel changes: the count is told that what stands was driven further.
+                let turn = self.opts.turn_ms;
+                self.ghost.sent(tusche::Rect::new(r.x, r.y, r.w, r.h), &self.panel, &self.panel, tusche::Mode::TopUp, now, turn);
+                continue;
+            }
             let mode = match rf.waveform {
+                Waveform::TopUp => unreachable!("handled above"),
                 Waveform::Gc16 | Waveform::Init => tusche::Mode::Flash,
                 Waveform::Gl16 if rf.full => tusche::Mode::Flash,
                 Waveform::Gl16 => tusche::Mode::Grey,
