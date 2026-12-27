@@ -10,6 +10,7 @@ mod controls;
 mod layout;
 mod paged;
 pub mod keyboard;
+pub mod parts;
 
 pub use controls::*;
 pub use layout::*;

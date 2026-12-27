@@ -3,6 +3,7 @@
 pub use rosie_platform::{Frame, Rect, Refresh, Waveform};
 
 pub mod canvas;
+pub mod format;
 pub mod gesture;
 pub mod icons;
 pub mod pointer;
