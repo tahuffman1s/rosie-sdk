@@ -193,7 +193,7 @@ impl Display for SimDisplay {
         Ok(())
     }
     fn caps(&mut self) -> crate::DisplayCaps {
-        crate::DisplayCaps { fast: !self.0.borrow().fast_unavailable, direct: false, top_up: false, temperature: Some(22) }
+        crate::DisplayCaps { fast: !self.0.borrow().fast_unavailable, direct: false, top_up: false, temperature: Some(22), times: None }
     }
     fn game_mode(&mut self, on: bool) {
         self.0.borrow_mut().game = on;
@@ -916,7 +916,7 @@ mod tests {
     #[test]
     fn caps_follow_fast_unavailable() {
         let (mut p, st) = headless_in(&std::env::temp_dir().join("rosie-sim-test"));
-        assert_eq!(p.display.caps(), crate::DisplayCaps { fast: true, direct: false, top_up: false, temperature: Some(22) });
+        assert_eq!(p.display.caps(), crate::DisplayCaps { fast: true, direct: false, top_up: false, temperature: Some(22), times: None });
         st.borrow_mut().fast_unavailable = true;
         assert!(!p.display.caps().fast);
     }

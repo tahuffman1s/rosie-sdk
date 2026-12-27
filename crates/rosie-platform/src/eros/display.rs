@@ -202,6 +202,24 @@ impl ErosDisplay {
         !self.no_direct && self.fast_ok() && self.info.is_some_and(|(i, _)| i.frames[9] > 0)
     }
 
+    /// The driver's frames as milliseconds; `None` from a driver that says no frame rate.
+    fn times(&self, i: &ioctl::Info) -> Option<crate::ModeTimes> {
+        let ms = |frames: u32| frames.checked_mul(1000).map(|f| f / i.frame_rate);
+        if i.frame_rate == 0 {
+            return None;
+        }
+        let quick = if self.fast_ok() { i.frames[ioctl::WF_FAST as usize] } else { i.frames[ioctl::WF_A2 as usize] };
+        let grey = if self.gl16 { i.frames[ioctl::WF_GL16 as usize] } else { i.frames[ioctl::WF_GC16 as usize] };
+        Some(crate::ModeTimes {
+            quick_ms: ms(quick)?,
+            direct_ms: if self.direct_ok() { ms(i.frames[ioctl::WF_DIRECT as usize])? } else { 0 },
+            top_up_ms: if self.topup_ok() { ms(i.frames[ioctl::WF_TOPUP as usize])? } else { 0 },
+            grey_ms: ms(grey)?,
+            // EROS_MAX_UPDATES.
+            max_updates: 64,
+        })
+    }
+
     fn topup_ok(&self) -> bool {
         !self.no_topup && self.fast_ok() && self.info.is_some_and(|(i, _)| i.frames[10] > 0)
     }
@@ -449,6 +467,7 @@ impl Display for ErosDisplay {
             direct: self.direct_ok(),
             top_up: self.topup_ok(),
             temperature: info.map(|i| i.temperature),
+            times: info.and_then(|i| self.times(&i)),
         }
     }
     fn quick_greys(&mut self, on: bool) {
@@ -518,6 +537,8 @@ mod tests {
         reject_direct: Rc<Cell<bool>>,
         topup_frames: Rc<Cell<u32>>,
         reject_topup: Rc<Cell<bool>>,
+        rate: Rc<Cell<u32>>,
+        grey_frames: Rc<Cell<u32>>,
     }
     impl Drop for Fix {
         fn drop(&mut self) {
@@ -548,11 +569,12 @@ mod tests {
         rec.direct_frames.set(direct_frames);
         let reject_direct = rec.reject_direct.clone();
         let (topup_frames, reject_topup) = (rec.topup_frames.clone(), rec.reject_topup.clone());
+        let (rate, grey_frames) = (rec.frame_rate.clone(), rec.grey_frames.clone());
         let calls = rec.calls.clone();
         let busy = rec.busy.clone();
         let turn = rec.reject_turn.clone();
         let d = ErosDisplay::with_ioctl(f, Box::new(rec)).unwrap();
-        Fix { d, path, calls, busy, turn, reject_direct, topup_frames, reject_topup }
+        Fix { d, path, calls, busy, turn, reject_direct, topup_frames, reject_topup, rate, grey_frames }
     }
 
     fn pattern() -> Vec<u8> {
@@ -760,6 +782,23 @@ mod tests {
     }
 
     #[test]
+    fn caps_give_the_times_of_the_modes_the_panel_has_now() {
+        // A driver that says no frame rate: no times.
+        let mut f = fix_direct(36, false, 18);
+        assert_eq!(f.d.caps().times, None);
+        // eros at 25 degrees: 85 frames a second, fast 36, direct 18, greys 120.
+        f.rate.set(85);
+        f.grey_frames.set(120);
+        f.d.read_info(true);
+        let t = f.d.caps().times.unwrap();
+        assert_eq!((t.quick_ms, t.direct_ms, t.top_up_ms, t.grey_ms, t.max_updates), (423, 211, 0, 1411, 64));
+        // With the top-up switched on: 12 frames.
+        f.topup_frames.set(12);
+        f.d.read_info(true);
+        assert_eq!(f.d.caps().times.unwrap().top_up_ms, 141);
+    }
+
+    #[test]
     fn direct_sends_waveform_9_where_the_panel_has_it_and_fast_where_not() {
         let r = Rect::new(0, 0, 8, 8);
         let p = vec![0u8; 825 * 1200];
@@ -899,9 +938,9 @@ mod tests {
     #[test]
     fn caps_reports_frames_and_temperature() {
         let mut f = fix_with(0, false);
-        assert_eq!(f.d.caps(), DisplayCaps { fast: false, direct: false, top_up: false, temperature: Some(22) });
+        assert_eq!(f.d.caps(), DisplayCaps { fast: false, direct: false, top_up: false, temperature: Some(22), times: None });
         let mut g = fix_with(3, false);
-        assert_eq!(g.d.caps(), DisplayCaps { fast: true, direct: false, top_up: false, temperature: Some(22) });
+        assert_eq!(g.d.caps(), DisplayCaps { fast: true, direct: false, top_up: false, temperature: Some(22), times: None });
         // INFO is cached: no further call within 10 s
         let n = g.calls.borrow().iter().filter(|c| **c == Call::Info).count();
         g.d.caps();

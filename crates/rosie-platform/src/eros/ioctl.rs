@@ -191,6 +191,10 @@ pub struct RecordingIoctl {
     pub reject_topup: Rc<Cell<bool>>,
     /// What `info` reports as `temperature`.
     pub temperature: Rc<Cell<i32>>,
+    /// What `info` reports as `frame_rate` (0, as a driver that does not say) and as the
+    /// frames of GC16 (`frames[2]`).
+    pub frame_rate: Rc<Cell<u32>>,
+    pub grey_frames: Rc<Cell<u32>>,
 }
 
 impl RecordingIoctl {
@@ -206,6 +210,8 @@ impl RecordingIoctl {
             topup_frames: Rc::new(Cell::new(0)),
             reject_topup: Rc::new(Cell::new(false)),
             temperature: Rc::new(Cell::new(22)),
+            frame_rate: Rc::new(Cell::new(0)),
+            grey_frames: Rc::new(Cell::new(0)),
         }
     }
     /// The next `n` updates fail with EBUSY.
@@ -248,7 +254,8 @@ impl EinkIoctl for RecordingIoctl {
     }
     fn info(&mut self) -> io::Result<Info> {
         self.calls.borrow_mut().push(Call::Info);
-        let mut i = Info { width: 1200, height: 825, temperature: self.temperature.get(), ..Info::default() };
+        let mut i = Info { width: 1200, height: 825, temperature: self.temperature.get(), frame_rate: self.frame_rate.get(), ..Info::default() };
+        i.frames[2] = self.grey_frames.get();
         i.frames[8] = self.fast_frames.get();
         i.frames[9] = self.direct_frames.get();
         i.frames[10] = self.topup_frames.get();

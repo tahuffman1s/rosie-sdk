@@ -5,7 +5,7 @@
 
 pub mod sim;
 
-use rosie_app::rosie_platform::{Frame, Rect, Refresh, Waveform};
+use rosie_app::rosie_platform::{DisplayCaps, Frame, Rect, Refresh, Waveform};
 use rosie_app::Ctx;
 use tusche::{Mode, Panel, Refused, Update};
 
@@ -54,6 +54,48 @@ pub fn mode(waveform: Waveform, full: bool) -> Mode {
         Waveform::Gl16 if !full => Mode::Grey,
         Waveform::Gl16 | Waveform::Gc16 | Waveform::Init => Mode::Flash,
     }
+}
+
+/// The display's limits and times as Tusche's, where the display knows them
+/// ([`DisplayCaps::times`]: eros's driver says; they grow as the panel cools, so ask again
+/// now and then). For [`tusche::Pace::of`] and `Options::with_profile`. A mode the
+/// display has not got now is given Tusche's usual guess, which nothing then uses.
+pub fn profile(caps: &DisplayCaps) -> Option<tusche::Profile> {
+    let t = caps.times?;
+    let mut p = tusche::Profile::new(t.max_updates as usize, t.quick_ms as u64, t.grey_ms as u64);
+    if t.direct_ms > 0 {
+        p = p.with_direct_ms(t.direct_ms as u64);
+    }
+    if t.top_up_ms > 0 {
+        p = p.with_top_up_ms(t.top_up_ms as u64);
+    }
+    Some(p)
+}
+
+/// A top-up for a presenter's options (`Options::top_up`) where the display has one now,
+/// with the display's own times: a tile is topped up when its dots have had the time
+/// the panel's quick mode really takes, which is longer than a game paces its tiles by.
+/// `None` where the display has none (as eros's driver comes: its `top_up` setting), and
+/// a presenter then keeps no count for it. Ask at every flush, or now and then: the
+/// answer is the display's own, kept for a few seconds.
+///
+/// ```ignore
+/// show.set_options(Options { top_up: tusche_rosie::top_up(cx), ..opts });
+/// ```
+pub fn top_up(cx: &mut Ctx) -> Option<tusche::present::TopUp> {
+    let caps = cx.platform_mut().display.caps();
+    if !caps.top_up {
+        return None;
+    }
+    let own = tusche::present::TopUp::default();
+    Some(match profile(&caps) {
+        Some(p) => tusche::present::TopUp {
+            turn_ms: p.quick_ms,
+            takes_ms: p.top_up_ms,
+            ..own
+        },
+        None => own,
+    })
 }
 
 /// Rosie's rectangle as Tusche's.
@@ -184,6 +226,18 @@ impl Panel for Display<'_> {
 mod tests {
     use super::*;
     use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn the_displays_times_are_a_profile() {
+        use rosie_app::rosie_platform::ModeTimes;
+        assert_eq!(profile(&DisplayCaps::default()), None);
+        let times = ModeTimes { quick_ms: 423, direct_ms: 211, top_up_ms: 141, grey_ms: 1411, max_updates: 64 };
+        let p = profile(&DisplayCaps { times: Some(times), ..DisplayCaps::default() }).unwrap();
+        assert_eq!((p.quick_ms, p.direct_ms, p.top_up_ms, p.grey_ms, p.max_updates), (423, 211, 141, 1411, 64));
+        // Modes the display has not got: Tusche's guess of them.
+        let p = profile(&DisplayCaps { times: Some(ModeTimes { direct_ms: 0, top_up_ms: 0, ..times }), ..DisplayCaps::default() }).unwrap();
+        assert_eq!((p.direct_ms, p.top_up_ms), (211, 105));
+    }
 
     #[test]
     fn a_display_without_room_is_full_and_any_other_error_a_failure() {

@@ -178,6 +178,26 @@ pub struct DisplayCaps {
     pub top_up: bool,
     /// Panel temperature in degrees C at the last measurement, when known.
     pub temperature: Option<i32>,
+    /// How long the panel's modes take now, where the display knows (the eros driver says;
+    /// a display that does not know has `None`). They grow as the panel cools.
+    pub times: Option<ModeTimes>,
+}
+
+/// How long the panel's modes take at the moment, in milliseconds, and how much the
+/// driver holds. For a program that paces what it sends by them (Tusche's presenter, through
+/// `tusche_rosie::profile`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModeTimes {
+    /// The quick two-level mode (`Fast` where the panel has it, else `A2`).
+    pub quick_ms: u32,
+    /// `Direct`; 0 where the panel has none now.
+    pub direct_ms: u32,
+    /// `TopUp`; 0 where the panel has none now.
+    pub top_up_ms: u32,
+    /// A grey update as `Gl16` is sent.
+    pub grey_ms: u32,
+    /// Updates the driver holds at once before `present` is refused.
+    pub max_updates: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
