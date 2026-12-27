@@ -1,5 +1,9 @@
 //! Rosie's display as a [Tusche](tusche) panel: the kinds of update Tusche knows, as
-//! the display's waveforms; and Tusche's canvas over Rosie's.
+//! the display's waveforms; and Tusche's canvas over Rosie's. And the other way round
+//! ([`sim`]): what Rosie sends to its display, shown on Tusche's simulated panel, for tests
+//! that ask what would be seen and not only what was sent.
+
+pub mod sim;
 
 use rosie_app::rosie_platform::{Frame, Rect, Refresh, Waveform};
 use rosie_app::Ctx;
@@ -35,6 +39,25 @@ pub fn on<R>(
     let done = draw(&mut c);
     canvas.pixels = c.into_pixels();
     done
+}
+
+/// The kind of update a waveform of Rosie's display is, to Tusche: the other way from
+/// [`Display::waveform`]. (`A2`, `Fast` and `Direct` where the panel has no direct mode
+/// are all the quick mode; `Init` flashes.)
+pub fn mode(waveform: Waveform, full: bool) -> Mode {
+    match waveform {
+        Waveform::A2 | Waveform::Fast => Mode::Quick,
+        Waveform::Direct => Mode::Direct,
+        Waveform::Du4 => Mode::Quick4,
+        Waveform::Du => Mode::Mono,
+        Waveform::Gl16 if !full => Mode::Grey,
+        Waveform::Gl16 | Waveform::Gc16 | Waveform::Init => Mode::Flash,
+    }
+}
+
+/// Rosie's rectangle as Tusche's.
+pub fn to_tusche(r: Rect) -> tusche::Rect {
+    tusche::Rect::new(r.x, r.y, r.w, r.h)
 }
 
 /// A Tusche rectangle as Rosie's.

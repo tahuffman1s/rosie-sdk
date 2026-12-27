@@ -281,6 +281,50 @@ impl<M> Widget<M> for Lock {
     }
 }
 
+/// A square-ish toggle tile: an icon over a caption, inverted when on. As wide as it is
+/// given (put several in a row with `flex`), [`Tile::HEIGHT`] high.
+pub struct Tile<M> {
+    icon: Icon,
+    label: String,
+    on: bool,
+    msg: M,
+    r: Rect,
+}
+pub fn tile<M>(icon: Icon, label: impl Into<String>, on: bool, on_tap: M) -> Tile<M> {
+    Tile { icon, label: label.into(), on, msg: on_tap, r: ZERO }
+}
+impl<M> Tile<M> {
+    pub const HEIGHT: u32 = 112;
+}
+impl<M: Clone> Widget<M> for Tile<M> {
+    fn measure(&mut self, _: &mut Ctx, max_w: u32, _: u32) -> (u32, u32) {
+        (max_w, Tile::<M>::HEIGHT)
+    }
+    fn layout(&mut self, _: &mut Ctx, r: Rect) {
+        self.r = r;
+    }
+    fn draw(&self, cx: &mut Ctx, c: &mut Canvas) {
+        let r = self.r;
+        let fg = if self.on {
+            c.fill_rounded(r, RADIUS, INK);
+            PAPER
+        } else {
+            c.stroke_rounded(Rect::new(r.x + 1, r.y + 1, r.w.saturating_sub(2), r.h.saturating_sub(2)), RADIUS - 1.0, 2.0, INK);
+            INK
+        };
+        let style = if self.on { crate::icons::Style::Solid } else { crate::icons::Style::Outline };
+        crate::icons::draw_style(c, self.icon, style, Rect::new(r.x + (r.w as i32 - ICON as i32) / 2, r.y + 16, ICON, ICON), fg);
+        let st = LABEL.color(fg);
+        cx.text.draw(c, &self.label, &st, Rect::new(r.x, r.y + 16 + ICON as i32 + 10, r.w, 36), Align::Center, Some(1));
+    }
+    fn rect(&self) -> Rect {
+        self.r
+    }
+    fn tap(&self, x: i32, y: i32) -> Option<(M, Rect)> {
+        self.r.contains(x, y).then(|| (self.msg.clone(), self.r))
+    }
+}
+
 // ---------------------------------------------------------------- raw pixels
 
 /// Pixels shown as they are (already at the panel's levels), top-left aligned in the

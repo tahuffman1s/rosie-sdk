@@ -296,6 +296,25 @@ menus too: it costs battery).
 Seen on the panel once (Inkboy 0.2.0, which cleaned and flashed tile by tile during play: it
 shimmered); the numbers above still want tuning by eye.
 
+`GameScreen` is the plain way, for a board or a puzzle that moves now and then. Its tiles
+and the rectangles they are gathered into are [Tusche](https://github.com/tahuffman1s/tusche)'s
+(`tusche::tiles`; `game::Cells` is `tusche::tiles::Cells`). A game that draws many pictures a
+second is better served by Tusche's presenter, which also sends big changes whole, backs off
+when the panel is full and cleans by the shadows it foresees: the crate `tusche-rosie` puts
+it on Rosie's display (`tusche_rosie::Display`), and Inkboy, Inkfiend and Inkblade are made
+so.
+
+### Trying what the panel would show
+
+`tusche_rosie::sim::Panel` is Tusche's simulated panel taking Rosie's refreshes: pixels that
+take time to turn, a quick mode that is blind to greys and leaves shadows. A test gives it
+every frame and list of refreshes with the time (`show(frame, &refreshes, now_ms)`) and asks
+what an eye would see: `view(now_ms)`, `wrong(frame, now_ms)` (pixels that are not what the
+frame says) and `shadows()`. `crates/tusche-rosie/tests/planner.rs` runs Rosie's refresh
+planner on it: a new screen, pages of a list turned quickly and typing all end with every
+pixel right once their clean-up has landed. `tusche_rosie::mode(waveform, full)` is the
+kind of update a waveform is to Tusche.
+
 ### Open in reader
 
 An app that finds a book (a file browser, a download app) hands it to Rosie's reader:
@@ -362,6 +381,64 @@ it visible), `.on_tap_at(|i| Msg::Cursor(i))` delivers the char index nearest th
 (`KeyPress::Left` / `Right`); `KeyboardState::apply_at(key, &mut text, &mut cursor)` edits at the
 cursor (insert, backspace before it, left, right); `apply(key, &mut text)` is the old
 end-of-text version. Without `.cursor`, `.on_tap_at` and `.cursor_keys` everything behaves as before.
+
+### What the user chose in Rosie
+
+`cx.settings()` is Rosie's own `settings.txt` as it was when the app started
+(`rosie_app::prefs::Prefs`: `str`, `get`, `get_or`, `bool`, `with_prefix`); read only.
+
+- **The panel.** The app loop refreshes the panel as the user set it under Settings, Screen
+  (speed, balanced or quality; the fast, black-and-white and direct modes; the panel's own
+  shorter grey mode): `prefs::refresh_policy` and `prefs::quick_greys`, applied by
+  `rosie_app::run`. An app does nothing for it.
+- **The size of text.** `cx.user_text_scale()` is 0.9, 1.0 or 1.15 (Settings, Fonts). It is
+  not applied by itself, because an app that places text at fixed places would break: one
+  whose pages are laid out by the widgets follows it with
+  `cx.text_mut().set_scale(cx.user_text_scale())` at its start.
+- **The orientation.** `prefs::orientation` (auto or one of four) and `prefs::rotation`.
+  Rosie is in portrait while an app runs, and an app draws in portrait; the turning itself
+  is in `rosie_ui::rotate` (points, rectangles, touches, page keys and a whole canvas turned
+  to the panel, with `rotate::present`) for a program that draws to the display by itself.
+
+An app keeps its own settings in a file of the same form in its data folder:
+`Prefs::load(&cx.env().data)`, then `set` and `remove`, which save at once.
+
+### The button map
+
+`rosie_app::keymap` reads `<books>/eros/keymap.toml` (the file the Buttons app writes):
+`keymap::load_map(&keymap::file_in(&paths))` gives the `Keymap` (defaults when the file is
+missing or bad), `Keymap::parse` the map with its warnings or the reason a file is rejected.
+`Keys` is the press resolver Rosie itself uses: `feed(key, down, time_ms, context)` and
+`tick(now, context)` give the `Action`s that are due for short, long and double presses,
+`next_deadline_ms` when to tick next.
+
+### Parts of pages, and sheets
+
+`rosie_ui::widget::parts` has what Rosie's own pages are made of above the plain controls.
+They are not in the glob of `rosie_ui::widget` (their names are short): name the module.
+
+- Rows: `section(title)`, `nav_row(title, value, msg, last)` (a value and a chevron),
+  `toggle_row(name, on, msg)`, `stepper(name, value, minus, plus, can_minus, can_plus)`,
+  `seg_row(name, &labels, selected, |i| msg)`, `kv(name, value)`, `note(text, style)`,
+  `gap(px)`.
+- Sheets: `sheet(child, swallow)` is the white sheet with an ink top edge; `over(page, sheet,
+  dismiss)` puts it at the bottom of the screen, and a tap on the page above it gives
+  `dismiss`. `notice_sheet(title, text, button, ok, swallow)` says something;
+  `confirm_sheet(title, text, cancel, primary("Delete", go).icon(Icon::Trash), swallow)` asks.
+  `swallow` is the message for a tap in the sheet that hits no control (one that does nothing).
+- Small things: `chip(label, selected, msg)` (a filter chip), `tile(icon, label, on, msg)`
+  (the toggle tiles of the quick settings), `rule()`, `bars(signal)` (four signal bars,
+  0..=100), `lock()`, `raw(pixels, w, h)`.
+
+`rosie_ui::format` writes numbers as an interface does: `thousands(1204)` "1,204",
+`percent(0.42)` "42 %", `size(bytes)` "29.5 GB", `duration(secs)` "3 h 25 min", `ago(now,
+then)` "3 days ago".
+
+### Markdown
+
+The crate `rosie-markdown` renders Markdown with `rosie-ui`: `MarkdownView::new(text)` parses
+once, `layout(&mut text, width)` wraps it, `page_count(height)` pages it (a line is never cut
+by a page break) and `draw` shows a page. Rosie shows release notes with it.
 
 ### Storage
 

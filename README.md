@@ -5,12 +5,13 @@ What apps for [Rosie](https://github.com/tahuffman1s/rosie), the e-reader interf
 
 | Crate | What it is |
 |---|---|
-| `rosie-app` | the app format (`app.toml`), the run loop, and with the feature `store` the store's index and packages |
-| `rosie-ui` | widgets, text, icons, gestures and what goes to the e-ink panel when |
+| `rosie-app` | the app format (`app.toml`), the run loop, Rosie's settings and button map, and with the feature `store` the store's index and packages |
+| `rosie-ui` | widgets and the parts pages are made of, text, icons, gestures, turning, and what goes to the e-ink panel when |
 | `rosie-platform` | display, touch, keys, light, Wi-Fi, clock and storage: eros, and a simulator |
+| `rosie-markdown` | Markdown rendered with `rosie-ui` |
 | `rosie-dict` | reads the installed dictionaries |
 | `rosie-update` | signed downloads: minisign, HTTPS, Rosie's own update |
-| `tusche-rosie` | Rosie's display as a panel of [Tusche](https://github.com/tahuffman1s/tusche), the dot renderer |
+| `tusche-rosie` | Rosie's display as a panel of [Tusche](https://github.com/tahuffman1s/tusche), the dot renderer, and Tusche's simulated panel for tests of what Rosie sends |
 
 `assets/` has the fonts and icons that `rosie-ui` builds in. How to make an app is in
 [docs/apps.md](docs/apps.md), the icons are in [docs/icons.md](docs/icons.md).

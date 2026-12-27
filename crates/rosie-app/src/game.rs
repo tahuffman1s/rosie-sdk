@@ -40,9 +40,16 @@
 //!
 //! [`Tiles`] is the policy alone (pure: time is passed in), for a program that presents
 //! by itself.
+//!
+//! This is the plain way, for a board or a puzzle that moves now and then. A game that
+//! draws many pictures a second (an emulator, a 3D view) is better served by
+//! [Tusche](tusche)'s presenter, which this module shares its tiles with: it also sends
+//! big changes whole, backs off when the panel is full and cleans by the shadows it
+//! foresees. The crate `tusche-rosie` puts it on Rosie's display.
 use std::collections::VecDeque;
 
 use rosie_platform::{Rect, Refresh, Waveform};
+use tusche::tiles::{self, Grid, Join};
 use rosie_ui::canvas::Canvas;
 
 use crate::Ctx;
@@ -76,25 +83,9 @@ impl Default for Options {
     }
 }
 
-/// Tiles `col .. col + cols`, `row .. row + rows`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cells {
-    pub col: usize,
-    pub row: usize,
-    pub cols: usize,
-    pub rows: usize,
-}
-
-impl Cells {
-    fn area(&self) -> usize {
-        self.cols * self.rows
-    }
-    fn join(&self, o: &Cells) -> Cells {
-        let (c0, r0) = (self.col.min(o.col), self.row.min(o.row));
-        let (c1, r1) = ((self.col + self.cols).max(o.col + o.cols), (self.row + self.rows).max(o.row + o.rows));
-        Cells { col: c0, row: r0, cols: c1 - c0, rows: r1 - r0 }
-    }
-}
+/// Tiles `col .. col + cols`, `row .. row + rows`: Tusche's, as are the rectangles that
+/// changed tiles are gathered into ([`tusche::tiles`]).
+pub use tusche::tiles::Cells;
 
 /// What to send now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -276,48 +267,13 @@ impl Tiles {
 /// The marked tiles as rectangles that hold nothing else: runs of a row, joined with the
 /// same run in the rows below.
 fn exact(mask: &[bool], cols: usize, rows: usize) -> Vec<Cells> {
-    let mut out: Vec<Cells> = Vec::new();
-    for row in 0..rows {
-        let mut col = 0;
-        while col < cols {
-            if !mask[row * cols + col] {
-                col += 1;
-                continue;
-            }
-            let start = col;
-            while col < cols && mask[row * cols + col] {
-                col += 1;
-            }
-            match out.iter_mut().find(|c| c.col == start && c.cols == col - start && c.row + c.rows == row) {
-                Some(c) => c.rows += 1,
-                None => out.push(Cells { col: start, row, cols: col - start, rows: 1 }),
-            }
-        }
-    }
-    out
+    tiles::exact(mask, Grid::new(cols, rows))
 }
 
 /// The marked tiles in at most `max` rectangles, which may take in unmarked tiles: the
 /// two whose joining adds the least are joined until they are few enough.
 fn merge(mask: &[bool], cols: usize, rows: usize, max: usize) -> Vec<Cells> {
-    let mut v = exact(mask, cols, rows);
-    while v.len() > max.max(1) {
-        let mut best = (usize::MAX, 0, 1);
-        for i in 0..v.len() {
-            for j in i + 1..v.len() {
-                // Tiles the joined rectangle takes in that neither held (they may overlap).
-                let extra = v[i].join(&v[j]).area().saturating_sub(v[i].area() + v[j].area());
-                if extra < best.0 {
-                    best = (extra, i, j);
-                }
-            }
-        }
-        let (_, i, j) = best;
-        let joined = v[i].join(&v[j]);
-        v.swap_remove(j);
-        v[i] = joined;
-    }
-    v
+    tiles::rects_of(mask, Grid::new(cols, rows), max, Join::Runs)
 }
 
 /// The game's picture on the panel. See the module text.
