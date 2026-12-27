@@ -1326,8 +1326,8 @@ dependencies = [
 
 [[package]]
 name = "tusche"
-version = "0.3.0"
-source = "git+https://github.com/tahuffman1s/tusche?rev=2d0c7e7#2d0c7e71e119e0bb8441ece662c8b405b64ab0f1"
+version = "0.3.1"
+source = "git+https://github.com/tahuffman1s/tusche?rev=883b5fc#883b5fc1ecc22c0200dcba869ef0beac6a72af82"
 
 [[package]]
 name = "tusche-rosie"

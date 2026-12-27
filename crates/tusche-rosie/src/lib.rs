@@ -14,9 +14,9 @@ pub fn quickest(cx: &mut Ctx) -> Waveform {
     }
 }
 
-/// The mode for a tile's first change after it was shown in greys: the quickest modes
-/// drive a dot only from black or white, so that change goes in the two-level mode that
-/// drives from greys too.
+/// The mode for a tile's first change after it was shown in greys, on a display that has no
+/// direct mode now: the quick modes drive a dot only from black or white, so that change
+/// goes in the two-level mode that drives from greys too. (The direct one does as well.)
 pub fn leaving(quick: Waveform) -> Waveform {
     if matches!(quick, Waveform::A2 | Waveform::Fast) {
         Waveform::Du
